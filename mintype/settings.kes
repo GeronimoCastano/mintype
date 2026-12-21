@@ -1,0 +1,390 @@
+import kui.app.{Ui, ALIGN, JUSTIFY, ABSOLUTE, RELATIVE}
+import kui.ui.{Node, box, row, text}
+import mintype.chrome.{action, label}
+import mintype.state.{Trainer, Screen, loadLayoutChoices}
+import mintype.config.{Mode, Config}
+import mintype.options.{options,sections,select,selection,isNumeric,hasCustomNumber,numericValue,
+    numericUnit,numericCount,validNumeric,setNumeric,effectiveOptions}
+import kui.clipboard
+import kui.keyboard.{shortcutLabel}
+import kui.events.{Kind}
+import std.json.{parse,stringify}
+import mintype.preferences.{encode,restore}
+import mintype.theme.{MONO, Palette}
+import mintype.icons.{icon}
+import mintype.storage.{save}
+import mintype.passages.{clean}
+import mintype.languages.{languageCount, WORD_LIST_INDEX}
+
+function applySetting(mut t : Trainer, key : String, i : Int) : void with Effects {
+    select(t.config,key,i)
+    if key == "accent" || key == "scheme" || key == "random" { t.randomAccent = -1 }
+    t.test.rules = effectiveOptions(t.config)
+    t.pending = ""
+    t.dropdown = ""
+    t.numericKey = ""
+    t.numericError = ""
+    if (key == "code" && t.test.mode == Mode.Custom) || key == "language" || key == "lazy" || key == "british" || key == "fun" || key == "poly" {
+        t.restart()
+        t.open(Screen.Settings)
+    }
+    if key == "pace" { t.pace = t.paceSpeed() }
+    save(t)
+}
+
+public function commitNumeric(mut t : Trainer) : void with Effects {
+    if t.numericKey == "" { return }
+    let key := t.numericKey
+    match parseInt(t.numericDraft) {
+        Error(_) => { t.numericError = "Enter a whole number." },
+        parsed => {
+            if !validNumeric(key,parsed) {
+                t.numericError = "Enter a whole number in the allowed range."
+            } else {
+                setNumeric(t.config,key,parsed)
+                t.test.rules = effectiveOptions(t.config)
+                if key == "pace" { t.pace = t.paceSpeed() }
+                t.numericKey = ""
+                t.numericError = ""
+                t.dropdown = ""
+                t.notice = f"{key}: {parsed} {numericUnit(key)}"
+                save(t)
+            }
+        },
+    }
+}
+
+function menuItem(p : Palette, key : String, value : String, selected : Bool, msg : Int) : Node =
+    row(key = key, role = "option", label = value, msg = msg, cursor = 1,
+        width = 236.0, height = 32.0, align = ALIGN.center, justify = JUSTIFY.spaceBetween,
+        paddingLeft = 10.0, paddingRight = 8.0, radius = 5.0,
+        fillColor = if selected then p.main else 0, hoverFillColor = p.sub, children = [
+            label(value, if selected then p.bg else p.ink, 13.0),
+            if selected then icon("check", 15.0, p.bg) else box(width = 15.0),
+        ])
+
+function dropdown(s : Trainer, mut ui : Ui[Trainer], key : String, name : String, hint : String,
+                  values : List[String], selected : Int, rank : Int) : Node or Error {
+    let p := s.colors()
+    let c := s.config
+    let custom := hasCustomNumber(c,key)
+    let current := if custom then f"{numericValue(c,key)} {numericUnit(key)}"
+                   else if selected >= 0 && selected < values.length() then values[selected] else ""
+    let toggle := ui.on(move t => {
+        if t.dropdown == key { t.dropdown = ""; t.numericKey = "" }
+        else { t.dropdown = key; t.numericKey = ""; t.numericError = "" }
+    })?
+    let mut menu : List[Node] = []
+    if s.numericKey == key && isNumeric(key) {
+        let apply := ui.on(move t => { commitNumeric(t) })?
+        let cancel := ui.on(move t => { t.numericKey = ""; t.numericError = "" })?
+        let note := if s.numericError != "" then s.numericError
+                    else f"{numericUnit(key)} · Enter applies · Esc cancels"
+        menu = [
+            row(key = f"{key}-number-input", role = "textbox", label = f"Custom {name}", width = 236.0,
+                height = 36.0, align = ALIGN.center, paddingLeft = 10.0, radius = 5.0,
+                fillColor = p.bg, borderWidth = 1.0, borderColor = p.main, children = [
+                    label(if s.numericDraft == "" then "value" else s.numericDraft + "│",
+                          if s.numericDraft == "" then p.sub else p.ink, 15.0),
+                ]),
+            label(note, if s.numericError != "" then p.wrong else p.sub, 11.0),
+            row(gap = 6.0, children = [action(p,f"{key}-number-apply","apply",apply,true),
+                action(p,f"{key}-number-cancel","cancel",cancel)]),
+        ]
+    } else {
+        for (i in range(values.length())) {
+            let choose := ui.on(move t => { applySetting(t,key,i) })?
+            menu = menu + [menuItem(p,f"{key}-{i}",values[i],i == selected,choose)]
+        }
+        if isNumeric(key) {
+            let open := ui.on(move t => {
+                t.numericKey = key
+                t.numericDraft = if hasCustomNumber(t.config,key) then f"{numericValue(t.config,key)}" else ""
+                t.numericError = ""
+            })?
+            menu = menu + [menuItem(p,f"{key}-custom","custom value…",selected == numericCount(key),open)]
+        }
+    }
+    let panel := if rank >= 3 then
+        box(key = f"{key}-menu", position = ABSOLUTE, right = 0.0, bottom = 42.0, zIndex = 50,
+            width = 256.0, padding = 8.0, gap = 2.0, radius = 8.0, fillColor = p.panel,
+            borderWidth = 1.0, borderColor = p.sub, shadowColor = 0x00000088, shadowY = 8.0,
+            shadowBlur = 24.0, children = menu)
+    else
+        box(key = f"{key}-menu", position = ABSOLUTE, right = 0.0, top = 42.0, zIndex = 50,
+            width = 256.0, padding = 8.0, gap = 2.0, radius = 8.0, fillColor = p.panel,
+            borderWidth = 1.0, borderColor = p.sub, shadowColor = 0x00000088, shadowY = 8.0,
+            shadowBlur = 24.0, children = menu)
+    let trigger := row(key = f"{key}-open", role = "combobox", label = f"{name}: {current}", msg = toggle,
+        cursor = 1, height = 36.0, width = 256.0, align = ALIGN.center, justify = JUSTIFY.spaceBetween,
+        paddingLeft = 13.0, paddingRight = 9.0, radius = 6.0,
+        fillColor = if s.dropdown == key then p.sub else p.panel,
+        hoverFillColor = p.sub, children = [
+            label(current,p.ink,13.0), icon("chevron",16.0,p.sub),
+        ])
+    let layout := row(width = 1000.0, align = ALIGN.center, justify = JUSTIFY.spaceBetween, children = [
+        box(gap = 4.0, children = [label(name,p.ink,17.0),label(hint,p.sub,12.0)]),
+        trigger,
+    ])
+    box(position = RELATIVE, width = 1000.0, zIndex = if s.dropdown == key then 50 else 0, children = [layout] + (
+        if s.dropdown == key then [panel] else []))
+}
+
+function choice(s : Trainer, mut ui : Ui[Trainer], key : String, name : String, hint : String,
+                values : List[String], selected : Int, rank : Int = 0) : Node or Error {
+    let p := s.colors()
+    if isNumeric(key) || values.length() > 3 { return dropdown(s,ui,key,name,hint,values,selected,rank)? }
+    let mut buttons : List[Node] = []
+    for (i in range(values.length())) {
+        let msg := ui.on(move t => { applySetting(t,key,i) })?
+        let width := if values.length() > 4 then 0.0 else 480.0 / values.length().toDouble()
+        buttons = buttons + [action(p, f"{key}-{i}", values[i], msg, i == selected, width)]
+    }
+    row(width = 1000.0, align = ALIGN.center, justify = JUSTIFY.spaceBetween, children = [
+        box(gap = 4.0, children = [label(name, p.ink, 17.0), label(hint, p.sub, 12.0)]),
+        row(gap = 6.0, children = buttons),
+    ])
+}
+
+public function settings(s : Trainer, mut ui : Ui[Trainer]) : Node or Error {
+    let p := s.colors()
+    let done := ui.on(t => { t.dropdown = ""; t.numericKey = ""; t.numericError = ""; t.screen = t.previous })?
+    let closeDropdown := ui.on(t => { t.dropdown = ""; t.numericKey = ""; t.numericError = "" })?
+    let mut tabs : List[Node] = []
+    let names := sections()
+    for (i in range(names.length())) {
+        let choose := ui.on(move t => { t.category = i; t.notice = ""; t.dropdown = ""; t.numericKey = ""; t.numericError = "" })?
+        let key := f"section-{i}"
+        tabs = tabs + [box(key = key, role = "button", label = names[i], cursor = 1, msg = choose,
+            radius = 5.0, height = 32.0, grow = 1.0, justify = JUSTIFY.center, align = ALIGN.center,
+            fillColor = if i == s.category then p.main else p.panel, hoverFillColor = p.sub,
+            children = [label(names[i], if i == s.category then p.bg else p.ink, 12.5)])]
+    }
+    let mut rows : List[Node] = []
+    let fields := options(s.category)
+    for (i in range(fields.length())) {
+        let field := fields[i]
+        let rank := i + if s.category == 0 then 2 else 0
+        rows = rows + [choice(s,ui,field.key,field.name,field.hint,field.values,selection(s.config,field.key),rank)?]
+    }
+    if s.category == 0 {
+        let open := ui.on(t => { loadLayoutChoices(t); t.open(Screen.Layouts) })?
+        let chooseWords := ui.on(t => { t.notice = "" })?
+        let clearWords := ui.on(t => {
+            t.wordListPath = ""
+            t.wordList = []
+            t.wordListError = ""
+            t.notice = "Word list cleared."
+            if t.config.language == WORD_LIST_INDEX {
+                t.config.language = 0
+                t.restart()
+                t.open(Screen.Settings)
+            }
+            save(t)
+        })?
+        let wordSummary := if s.wordListPath == "" then "no file selected"
+                           else f"{s.wordList.length()} words  ·  {s.wordListPath}"
+        let wordHint := if s.notice != "" then s.notice
+                        else if s.wordListError != "" then s.wordListError
+                        else "Plain text, whitespace separated. Pick 'word list' above to use it."
+        rows = [row(width = 1000.0, align = ALIGN.center, justify = JUSTIFY.spaceBetween, children = [
+            box(gap = 4.0, children = [
+                label("keyboard layout", p.ink, 17.0),
+                label("Follow the system, or emulate any installed layout.", p.sub, 12.0),
+            ]),
+            row(gap = 6.0, children = [
+                label(if s.config.layoutId == "" then "system · " + s.layout else s.layout, p.main, 13.0),
+                action(p,"layout-open","choose layout",open),
+            ]),
+        ]),
+        row(width = 1000.0, align = ALIGN.center, justify = JUSTIFY.spaceBetween, children = [
+            box(gap = 4.0, children = [
+                label("word list file", p.ink, 17.0),
+                label(wordHint, p.sub, 12.0),
+            ]),
+            row(gap = 6.0, children = [
+                label(wordSummary, p.main, 13.0),
+                box(key = "pick-words",role = "button",filePicker = true,msg = chooseWords,cursor = 1,radius = 6.0,
+                    fillColor = p.panel,padding = 10.0,children = [label("choose local word list",p.ink)]),
+                action(p,"clear-words","clear",clearWords),
+            ]),
+        ])] + rows
+    }
+    if s.category == 9 {
+        let choose := ui.on(t => { t.notice = "" })?
+        let clear := ui.on(t => { t.background = ""; t.notice = ""; save(t) })?
+        rows = rows + [row(gap = 10.0,align = ALIGN.center,children = [
+            label("custom background",p.ink,17.0),
+            box(key = "pick-image",role = "button",filePicker = true,msg = choose,cursor = 1,radius = 6.0,
+                fillColor = p.panel,padding = 10.0,children = [label("choose local image",p.ink)]),
+            action(p,"clear-image","remove",clear),label(s.notice,p.main),
+        ])]
+    }
+    if rows.isEmpty() {
+        let _ := ui.events.on("export",Kind.Click,(t,e) => {
+            t.notice = if clipboard.write(e.app,stringify(encode(t))) then "Settings copied as JSON." else "Copy failed."
+        })
+        let _ := ui.events.on("import",Kind.Click,(t,e) => {
+            let value := clipboard.read(e.app)?
+            t.notice = "Expected a complete mintype settings export."
+            match parse(value) {
+                Error(_) => {},
+                data => {
+                    if restore(t,data) {
+                        t.restart()
+                        t.applyLayout()
+                        t.open(Screen.Settings)
+                        save(t)
+                        t.notice = "Settings imported."
+                    }
+                },
+            }
+        })
+        let reset := ui.on(t => {
+            if t.notice == "Press reset again to confirm." {
+                t.config = Config()
+                t.background = ""
+                t.wordListPath = ""
+                t.wordList = []
+                t.wordListError = ""
+                t.applyLayout()
+                t.restart()
+                t.open(Screen.Settings)
+                save(t)
+                t.notice = "Settings reset."
+            } else { t.notice = "Press reset again to confirm." }
+        })?
+        rows = [label("Transfer preferences as JSON. History and custom text stay on this computer.",p.ink),
+            row(gap = 10.0, children = [action(p,"export","copy settings",0),action(p,"import","import clipboard",0),
+                action(p,"reset","reset settings",reset)]),label(s.notice,p.main)]
+    }
+    let shade := if s.dropdown == "" then []
+        else [box(key = "settings-shade", position = ABSOLUTE, left = 0.0, top = 0.0, zIndex = 40,
+            width = 1000.0, height = 535.0, fillColor = 0x00000066, msg = closeDropdown)]
+    let body := box(position = RELATIVE, gap = 14.0, children = shade + rows)
+    let contents := [
+        row(width = 1000.0, justify = JUSTIFY.spaceBetween, children = [label("settings",p.main,28.0),action(p,"done","done",done)]),
+        row(width = 1000.0, gap = 5.0, children = tabs),
+        body,
+    ]
+    box(key = "settings", position = RELATIVE, width = 1000.0, height = 535.0, gap = 20.0,
+        children = contents)
+}
+
+function layoutPicker(s : Trainer, mut ui : Ui[Trainer]) : Node or Error {
+    let p := s.colors()
+    let query := s.layoutQuery.toLower()
+    let visible := if query == "" then s.layoutChoices
+        else [choice for choice in s.layoutChoices if choice.name.toLower().contains(query)]
+    let total := visible.length()
+    let perPage := 18
+    let pages := if total == 0 then 1 else (total + perPage - 1) / perPage
+    let page := if s.page < 0 then 0 else if s.page >= pages then pages - 1 else s.page
+    let start := page * perPage
+    let mut end := start + perPage
+    if end > total { end = total }
+    let done := ui.on(t => { t.page = 0; t.screen = Screen.Settings })?
+    let mut navigation : List[Node] = []
+    if page > 0 {
+        let prev := ui.on(t => { t.page -= 1 })?
+        navigation = navigation + [action(p,"layout-prev","previous",prev)]
+    }
+    if page + 1 < pages {
+        let next := ui.on(t => { t.page += 1 })?
+        navigation = navigation + [action(p,"layout-next","next",next)]
+    }
+    let mut grid : List[Node] = []
+    let mut i := start
+    while i < end {
+        let mut cells : List[Node] = []
+        for (_ in range(3)) {
+            if i < end {
+                let choice := visible[i]
+                let choose := ui.on(move t => {
+                    t.config.layoutId = choice.id
+                    t.applyLayout()
+                    t.notice = "Keyboard layout selected."
+                    t.page = 0
+                    t.screen = Screen.Settings
+                    save(t)
+                })?
+                cells = cells + [action(p,f"layout-choice-{i}",choice.name,choose,
+                    choice.id == s.config.layoutId,326.0)]
+                i += 1
+            }
+        }
+        grid = grid + [row(gap = 6.0, children = cells)]
+    }
+    box(key = "layouts", width = 1000.0, gap = 14.0, children = [
+        row(width = 1000.0, justify = JUSTIFY.spaceBetween, children = [
+            label("keyboard layout",p.main,28.0),
+            action(p,"layout-done","done",done),
+        ]),
+        label(if s.config.layoutId == "" then "Following the system keyboard. Dead keys, Option layers and input methods stay native."
+              else "Emulating " + s.layout + ". Use the system layout for full composition.",
+              p.sub,13.0),
+        label(if s.layoutChoices.length() <= 1 then "Mintype follows the layout you pick in your system settings."
+              else if s.layoutQuery == "" then "Type to filter the installed layouts."
+              else "filter: " + s.layoutQuery + "   ·   Backspace removes a letter.",p.sub,12.0),
+        label(if total == 0 then "No layouts match."
+              else f"installed layouts   {start + 1}–{end} of {total}",p.sub,12.0),
+        box(gap = 5.0, children = grid),
+        row(gap = 8.0, align = ALIGN.center, children = navigation + [
+            label(f"page {page + 1} / {pages}",p.sub,12.0)]),
+    ])
+}
+
+public function applyCustom(mut t : Trainer) : void {
+    if clean(t.draft).isEmpty() { return }
+    t.config.custom = t.draft
+    t.config.mode = Mode.Custom
+    t.restart()
+}
+
+public function other(s : Trainer, mut ui : Ui[Trainer]) : Node or Error {
+    let p := s.colors()
+    if s.screen == Screen.Layouts { return layoutPicker(s,ui)? }
+    let home := ui.on(t => { t.restart() })?
+    if s.screen == Screen.Custom {
+        let start := ui.on(t => { applyCustom(t) })?
+        let clear := ui.on(t => { t.draft = "" })?
+        let chars := [g for g in s.draft.graphemes()]
+        let shown := if chars.length() > 350 then "…" + chars.slice(chars.length() - 350, chars.length()).join("") else s.draft
+        return box(key = "custom", gap = 20.0, children = [
+            label("custom text", p.main, 28.0),
+            label(if s.config.enabled("code") then f"Paste code with {shortcutLabel("V")}. Enter starts the test. Use Tab for indentation." else f"Type or paste with {shortcutLabel("V")}. Press Enter to start.", p.sub),
+            box(width = 900.0, height = 220.0, radius = 8.0, fillColor = p.panel, padding = 22.0, clip = true, children = [
+                text(shown + "│", size = 20.0, width = 850.0, textColor = p.ink, fontFamily = MONO),
+            ]),
+            row(gap = 10.0, children = [action(p, "custom-start", "start test", start, true), action(p, "clear", "clear", clear)]),
+        ])
+    }
+    if s.screen == Screen.About {
+        return box(key = "about", width = 850.0, gap = 20.0, children = [
+            label("about mintype", p.main, 30.0),
+            label("A native typing trainer built with Kestrel UI, inspired by Monkeytype.", p.ink, 18.0),
+            label("wpm          correct words and spaces, in groups of five characters per minute", p.sub),
+            label("raw          speed including mistakes", p.sub),
+            label("accuracy     correct keystrokes as a percentage of all attempts", p.sub),
+            label("consistency  how steady your typing speed was during the test", p.sub),
+            label(f"History stays on this computer. Open settings with {shortcutLabel(",")} or press Esc for commands.", p.ink),
+            row(children = [action(p, "about-home", "start typing", home, true)]),
+        ])
+    }
+    let mut list := [
+        label("commands", p.main, 26.0),
+        action(p, "cmd-new", "new test", home, false, 410.0),
+        action(p, "cmd-repeat", "repeat test", ui.on(t => { t.repeat() })?),
+        action(p, "cmd-history", "history", ui.on(t => { t.open(Screen.History) })?),
+        action(p, "cmd-settings", f"settings   {shortcutLabel(",")}", ui.on(t => { t.open(Screen.Settings) })?),
+        action(p, "cmd-theme", "switch theme", ui.on(t => { t.config.choose("auto",0); t.config.choose("random",0); t.config.light = !t.config.light; save(t); t.screen = t.previous })?),
+    ]
+    if s.expanded {
+        list = list + [
+            action(p,"cmd-layout","keyboard layout",ui.on(t => { loadLayoutChoices(t); t.open(Screen.Layouts) })?),
+            action(p,"cmd-language","switch language",ui.on(t => { t.config.language = (t.config.language + 1) % languageCount(); t.restart(); save(t) })?),
+            action(p,"cmd-blind","toggle blind mode",ui.on(t => { t.config.choose("blind",1 - t.config.option("blind")); save(t); t.screen = t.previous })?),
+        ]
+    } else { list = list + [action(p,"cmd-more","more commands",ui.on(t => { t.expanded = true })?)] }
+    box(key = "commands", gap = 10.0, children = list)
+}

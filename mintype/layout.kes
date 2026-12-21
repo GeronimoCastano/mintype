@@ -1,0 +1,12 @@
+/// Combine a dead-key mark returned by the layout lookup with the next letter.
+public function compose(mark : String, value : String) : String {
+    if mark == "" { return value }
+    if value == " " { return mark }
+    let plain := ["a","e","i","o","u","A","E","I","O","U"]
+    let acute := ["á","é","í","ó","ú","Á","É","Í","Ó","Ú"]
+    let dia := ["ä","ë","ï","ö","ü","Ä","Ë","Ï","Ö","Ü"]
+    for (i in range(plain.length())) {
+        if plain[i] == value { return if mark == "´" then acute[i] else dia[i] }
+    }
+    mark + value
+}

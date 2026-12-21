@@ -1,0 +1,174 @@
+import kui.app.{Ui, ABSOLUTE, RELATIVE}
+import kui.ui.{scroll, Node, box, row, text}
+import mintype.state.{Trainer, Screen, rounded}
+import mintype.typing.{Letter, Test}
+import mintype.theme.{Palette, MONO, CONTENT_WIDTH, WORD_SIZE, LINE_PITCH, familyFor}
+import mintype.options.{numericValue}
+
+public record Position(x : double, line : Int)
+public record Lines(words : List[Position], caret : Position, first : Int)
+
+/// Wrap whole words including extras. Keep one previous line available for correction.
+public function font(s : Trainer) : double = numericValue(s.config,"size").toDouble()
+public function stepSize(s : Trainer) : double = s.advanceFor() * font(s) / WORD_SIZE
+public function pitch(s : Trainer) : double = font(s) * 1.5 + (if s.config.option("typos") == 1 || s.config.option("typos") == 3 then 11.0 else 0.0)
+function areaWidth(s : Trainer) : double {
+    let n := numericValue(s.config,"width").toDouble() * stepSize(s)
+    if n == 0.0 || n > CONTENT_WIDTH then CONTENT_WIDTH else n
+}
+function expanded(s : Trainer) : Bool = (s.screen == Screen.Results && s.review) || s.config.enabled("all") && !s.timed() && !s.test.free && s.screen == Screen.Test
+
+public function arrange(s : Trainer) : Lines {
+    let t := s.test
+    let step := stepSize(s)
+    let width := areaWidth(s)
+    let tape := s.config.enabled("tape") && s.screen == Screen.Test
+    let all := expanded(s)
+    let hide := s.config.enabled("hideExtra") && s.screen == Screen.Test
+    let mut x := 0.0
+    let mut line := 0
+    let mut caret := Position(0.0, 0)
+    let positions := Array(0, Position(0.0, 0))
+    for (i in range(t.wordCount())) {
+        if s.screen == Screen.Results && i > t.wordIndex() { break }
+        let typed := t.typed(i).length()
+        let asked := t.target(i).length()
+        let size := (if typed > asked && !hide then typed else asked).toDouble() * step
+        if !tape && x > 0.0 && (t.code || x + size > width) {
+            line += 1
+            x = 0.0
+        }
+        if !all && line > caret.line + 2 && i > t.wordIndex() { break }
+        positions.append(Position(x, line))
+        if i == t.wordIndex() || (t.wordIndex() == t.wordCount() && i == t.wordCount() - 1) { caret = Position(x + (if hide && typed > asked then asked else typed).toDouble() * step, line) }
+        x += size + step
+    }
+    Lines(positions.toList(), caret, if !all && caret.line > 1 then caret.line - 1 else 0)
+}
+
+// Punctuation is part of the exercise. Name it explicitly for screen readers.
+function spoken(g : String) : String = match g {
+    "." => "period", "," => "comma", "!" => "exclamation mark", "?" => "question mark",
+    "¿" => "inverted question mark", "¡" => "inverted exclamation mark", ";" => "semicolon",
+    ":" => "colon", "-" => "hyphen", "'" => "apostrophe", "\"" => "quotation mark",
+    "(" => "left parenthesis", ")" => "right parenthesis", _ => g,
+}
+
+function word(s : Trainer, i : Int, x : double, y : double) : Node {
+    let t := s.test
+    let c := s.config
+    let p := s.colors()
+    let step := stepSize(s)
+    let asked := t.target(i)
+    let input := t.typed(i)
+    let letters := t.letters(i)
+    let done := i < t.wordIndex()
+    let live := s.screen == Screen.Test
+    let blind := live && c.enabled("blind")
+    let effect := if live && done then c.option("effect") else 0
+    let typos := if blind then 0 else c.option("typos")
+    let highlight := if live then c.option("highlight") else 0
+    let ink := if c.enabled("colorful") then p.main else p.ink
+    let past := if c.enabled("flip") then p.sub else ink
+    let future := if c.enabled("flip") then ink else p.sub
+    let count := if live && c.enabled("hideExtra") then asked.length() else letters.length()
+    let mut parts : List[Node] = []
+    let mut wrong := false
+    for (letter in letters) { if letter != Letter.Correct { wrong = true } }
+    for (j in range(count)) {
+        let status := letters[j]
+        let typo := status == Letter.Wrong
+        let mut color := if j < input.length() then past else future
+        if highlight == 1 { color = future }
+        if highlight >= 2 { color = if i >= t.wordIndex() && i <= t.wordIndex() + highlight - 2 then ink else p.sub }
+        if !blind && highlight != 1 {
+            if typo { color = p.wrong }
+            if status == Letter.Extra { color = p.extra }
+        }
+        let mut g := if j < asked.length() then asked[j] else input[j]
+        if typo && typos >= 2 { g = input[j] }
+        if effect == 3 { g = "·" }
+        let composing := live && s.preedit != "" && i == t.wordIndex() && j == input.length()
+        if composing && c.option("composition") == 2 { g = s.preedit }
+        if g == "\t" { g = "→" }
+        let glyph := text(g, label = spoken(g), width = step, size = font(s),
+            fontFamily = familyFor(c.option("family")), textColor = color, height = font(s) * 1.4)
+        if typo && (typos == 1 || typos == 3) {
+            let below := if typos == 1 then input[j] else asked[j]
+            parts = parts + [box(width = step, children = [glyph,
+                text(below, size = 12.0, fontFamily = MONO, textColor = p.wrong)])]
+        } else { parts = parts + [glyph] }
+    }
+    let size := count.toDouble() * step
+    if wrong && done && !blind && highlight != 1 {
+        parts = parts + [box(position = ABSOLUTE, top = font(s) + 5.0, width = size, height = 2.0, fillColor = p.wrong)]
+    }
+    row(position = ABSOLUTE, left = x, top = y, width = size, height = pitch(s),
+        opacity = if effect == 1 then 0.0 else if effect == 2 then 0.3 else 1.0, children = parts)
+}
+
+function cursor(key : String, s : Trainer, style : Int, x : double, y : double, color : Int) : Node =
+    box(key = key, position = ABSOLUTE, left = x, top = y + (if style == 2 then font(s) + 4.0 else 5.0),
+        width = if style == 0 then 3.0 else stepSize(s), height = if style == 2 then 3.0 else font(s) + 4.0,
+        radius = 1.5, fillColor = if style == 3 then 0 else color,
+        borderWidth = if style == 3 then 2.0 else 0.0, borderColor = color,
+        opacity = if style == 1 then 0.4 else 1.0)
+
+public function offset(s : Trainer, lines : Lines) : double {
+    if !s.config.enabled("tape") || s.screen != Screen.Test || lines.words.isEmpty() { return 0.0 }
+    let margin := numericValue(s.config,"margin").toDouble() / 100.0
+    let i := s.test.wordIndex()
+    let anchor := if s.config.option("tape") == 2 && i < lines.words.length() then lines.words[i].x else lines.caret.x
+    areaWidth(s) * margin - anchor
+}
+
+public function wordsArea(s : Trainer, mut ui : Ui[Trainer]) : Node {
+    let lines := arrange(s)
+    let c := s.config
+    let p := s.colors()
+    let width := areaWidth(s)
+    let gap := pitch(s)
+    let tape := c.enabled("tape") && s.screen == Screen.Test
+    let all := expanded(s) && !tape
+    let n := lines.words.length()
+    let rows := if tape then 1 else if all && n > 0 then lines.words[n-1].line + 1 else 3
+    let height := rows.toDouble() * gap
+    let dx := offset(s,lines)
+    let dy := lines.first.toDouble() * gap
+    let smooth := c.enabled("scroll") && s.screen == Screen.Test
+    let left := if smooth then ui.animate("horizontal",dx,100.0) else dx
+    let top := if smooth then ui.animate("vertical",dy,120.0) else dy
+    let mut parts : List[Node] = []
+    let step := stepSize(s)
+    let mut pace := s.animationTime(s.test.elapsedMs(s.now)) * s.pace / 12000.0
+    for (i in range(n)) {
+        let pos := lines.words[i]
+        let x := pos.x + left
+        let y := pos.line.toDouble() * gap - top
+        let chars := s.test.target(i).length().toDouble() + 1.0
+        if y > -gap && y < height && x + chars * step >= 0.0 && x < width {
+            parts = parts + [word(s,i,x,y)]
+            if s.pace > 0.0 && s.test.started() && !s.test.finished() && pace >= 0.0 && pace < chars && c.option("paceStyle") != 4 {
+                parts = parts + [cursor("pace",s,c.option("paceStyle"),x + pace * step,y,p.wrong)]
+            }
+        }
+        pace -= chars
+    }
+    if !s.test.finished() && (s.blink || s.test.started() || s.preedit != "") {
+        let line := lines.caret.line
+        let duration := [70.0,0.0,125.0,35.0][c.option("smooth")]
+        let x := left + (if c.smooth && !tape then ui.animate(f"caret-{line}",lines.caret.x,duration) else lines.caret.x)
+        let y := line.toDouble() * gap - top
+        if c.caret != 4 { parts = parts + [cursor("caret",s,c.caret,x,y,p.main)] }
+        if s.preedit != "" {
+            parts = parts + [cursor("composition",s,2,x,y,p.main)]
+            if c.option("composition") == 1 {
+                parts = parts + [box(position = ABSOLUTE,left = x,top = y + font(s) + 7.0,
+                    children = [text(s.preedit, size = 13.0,textColor = p.main)])]
+            }
+        }
+    }
+    let area := box(key = "words", width = width, height = height, clip = true, position = RELATIVE, children = parts)
+    let limit := if s.screen == Screen.Results then 185.0 else 300.0
+    if all && height > limit then scroll([area],key = "passage-scroll",width = width,height = limit) else area
+}

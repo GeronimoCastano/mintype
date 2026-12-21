@@ -1,0 +1,78 @@
+import kui.app.{ALIGN,JUSTIFY}
+import kui.ui.{Node,box,row}
+import mintype.chrome.{label}
+import mintype.state.{Trainer,rounded,layoutRows}
+import kui.keyboard.{scan}
+import mintype.options.{numericValue}
+
+public function stats(s : Trainer) : Node {
+    let c := s.config
+    let t := s.test
+    let p := s.colors()
+    let color := [p.main,p.sub,p.ink,0x000000FF][c.option("color")]
+    let ms := t.elapsedMs(s.now)
+    let seconds := c.seconds - rounded(ms / 1000.0 - 0.5)
+    let progress := if s.timed() then f"{seconds}" else if t.free then f"{t.wordIndex()} words" else f"{t.wordIndex()}/{t.wordCount()}"
+    let style := c.option("progress")
+    let mut items : List[Node] = []
+    if style == 2 && !t.free {
+        let amount := if s.timed() then ms / (1000.0 * c.seconds.toDouble()) else t.wordIndex().toDouble() / t.wordCount().toDouble()
+        items = [box(key = "progress-bar",width = 280.0,height = 6.0,fillColor = p.panel, children = [
+            box(width = amount * 280.0,height = 6.0,fillColor = color)])]
+    } else if style != 1 && (style < 4 || !s.timed() || seconds % 15 == 0) {
+        items = [label(progress,color,if style == 3 || style == 5 then 15.0 else 25.0)]
+    }
+    if c.live {
+        let values := [c.display(c.speed(if ms < 1000.0 then 0.0 else t.wpm(s.now))) + " " + c.unit(),
+                       c.display(t.accuracy()) + "%",c.display(c.speed(t.lastBurst)) + " burst"]
+        let keys := ["speed","accuracy","burst"]
+        for (i in range(3)) {
+            let mode := c.option(keys[i])
+            if mode != (if i == 2 then 0 else 1) {
+                items = items + [label(values[i],color,if mode == 2 then 15.0 else 25.0)]
+            }
+        }
+    }
+    row(key = "stats",gap = 18.0,align = ALIGN.center,opacity = numericValue(c,"opacity").toDouble() / 100.0,children = items)
+}
+
+public function indicators(s : Trainer) : Node {
+    let c := s.config
+    let p := s.colors()
+    let mut parts : List[Node] = []
+    if c.enabled("focus") && !s.focused && s.now - s.lostAt >= 1000.0 { parts = [label("click to focus",p.main)] }
+    if c.enabled("caps") && s.caps { parts = parts + [label("caps lock",p.wrong)] }
+    let avg := c.option("average")
+    if !s.test.started() && avg > 0 && !s.history.isEmpty() {
+        let mut value := "average"
+        if avg != 2 { value += "  " + c.display(c.speed(s.average(false))) + " " + c.unit() }
+        if avg != 1 { value += "  " + c.display(s.average(true)) + "%" }
+        parts = parts + [label(value,p.sub)]
+    }
+    if c.enabled("fluid") { parts = parts + [label(if s.activeLayoutId() == "" then "system layout" else s.layout,p.main)] }
+    let mode := c.option("keymap")
+    if mode > 0 {
+        let i := s.test.wordIndex()
+        let n := s.test.typed(i).length()
+        let target := s.test.target(i)
+        let next := if n < target.length() then target[n].toLower() else " "
+        let wanted := if mode == 4 then (s.keyHints.get(next) ?? next)
+                      else if (mode == 3 && s.held) || (mode == 2 && s.now - s.keyTime < 220.0)
+                      then (s.keyHints.get(s.lastKey.toLower()) ?? s.lastKey.toLower()) else ""
+        let mut rows : List[Node] = []
+        for (rowKeys in layoutRows()) {
+            let mut keys : List[Node] = []
+            for (key in rowKeys) {
+                let glyph := s.keyLabels.get(scan(key)) ?? ""
+                if glyph == "" { continue }
+                let lit := wanted != "" && glyph.toLower() == wanted
+                keys = keys + [box(width = if glyph == " " then 118.0 else 27.0,height = 24.0,radius = 4.0,
+                    align = ALIGN.center,justify = JUSTIFY.center,fillColor = if lit then p.main else p.panel,
+                    children = [label(glyph,if lit then p.bg else p.ink,13.0)])]
+            }
+            rows = rows + [row(gap = 4.0, children = keys)]
+        }
+        parts = parts + rows
+    }
+    box(key = "indicators",align = ALIGN.center,gap = 4.0,children = parts)
+}

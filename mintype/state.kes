@@ -1,0 +1,448 @@
+import std.random
+import mintype.typing.{Test, Summary, Letter}
+import mintype.config.{Mode, Config, LayoutChoice, modeName}
+import mintype.options.{effectiveOptions, numericValue}
+import mintype.passages.{quotes, bank, plain, generate, clean}
+import mintype.wordlist.{readWords}
+import mintype.languages.{WORD_LIST_INDEX}
+import mintype.theme.{Palette, palette, schemeCount}
+import kui.keyboard as keyboard
+
+public enum Screen {
+    Test
+    Results
+    Settings
+    Layouts
+    History
+    About
+    Commands
+    Custom
+}
+
+public record Entry(kind : String, info : String, speed : double, raw : double, accuracy : double,
+                    consistency : double, chars : String, seconds : double)
+
+public function rounded(x : double) : Int = match (x + 0.5).floor().checkedToInt() { n => n, _ => 0 }
+
+public class Trainer {
+    public var screen : Screen = Screen.Test
+    public var config : Config = Config()
+    private var words : List[String]
+    public var test : Test = Test([])
+    public var layout : String = ""
+    public var tab : Bool = false
+    public var blink : Bool = true
+    public var advance : double = 16.8
+    public var advances : List[double] = []
+    public var now : double = 0.0
+    public var seed : Int = 0
+    public var source : String = ""
+    public var passage : List[String] = []
+    public var latest : List[Entry] = []
+    public var background : String = ""
+    public var lostAt : double = 0.0
+    public var randomAccent : Int = -1
+    public var randomScheme : Int = -1
+    public var randomLight : Bool = false
+    public var personalBest : Bool = false
+    public var audioReady : Bool = false
+    public var audioProgram : Int = -1
+    public var lastWarning : Int = -1
+    public var expanded : Bool = false
+    public var history : List[Entry] = []
+    public var page : Int = 0
+    public var layoutQuery : String = ""
+    public var summaries : List[Summary] = []
+    public var dirty : Bool = false
+    public var draft : String = ""
+    public var notice : String = ""
+    public var dropdown : String = ""
+    public var numericKey : String = ""
+    public var numericDraft : String = ""
+    public var numericError : String = ""
+    public var category : Int = 0
+    public var preedit : String = ""
+    public var pace : double = 0.0
+    public var focused : Bool = true
+    public var caps : Bool = false
+    public var lastKey : String = ""
+    public var keyTime : double = -1000.0
+    public var held : Bool = false
+    public var hover : Int = -1
+    public var plotRaw : Bool = true
+    public var plotBurst : Bool = true
+    public var plotErrors : Bool = true
+    public var review : Bool = false
+    public var practice : Bool = false
+    public var previous : Screen = Screen.Test
+    public var pending : String = ""
+    public var mapped : Bool = false
+    public var lastLight : Bool = false
+    public var stored : Bool = false
+    public var layoutChoices : List[LayoutChoice] = []
+    public var keyLabels : Map[Int,String] = Map()
+    public var keyHints : Map[String,String] = Map()
+    public var appliedLayout : String = "<unset>"
+    public var wordListPath : String = ""
+    public var wordList : List[String] = []
+    public var wordListError : String = ""
+
+    new(words : List[String]) {
+        this.words = words
+        this.restart()
+    }
+
+    public function randomized() : Bool = this.config.enabled("random") && this.randomAccent >= 0
+    public function light() : Bool = if this.randomized() then this.randomLight else this.config.light
+    public function accent() : Int = if this.randomized() then this.randomAccent else this.config.option("accent")
+    public function scheme() : Int = if this.randomized() then this.randomScheme else this.config.option("scheme")
+
+    public function colors() : Palette {
+        let p := palette(this.light(),this.scheme())
+        let accents := if this.light() then [p.main,0x2858A0FF,0xAC305CFF,0x915500FF]
+                       else [p.main,0x91BEFFFF,0xFFA0BFFF,0xF5C970FF]
+        Palette(p.bg,p.panel,p.sub,p.ink,accents[this.accent()],p.wrong,p.extra)
+    }
+
+    public mut function open(screen : Screen) : void {
+        if this.screen == Screen.Test || this.screen == Screen.Results { this.previous = this.screen }
+        this.hover = -1
+        this.screen = screen
+        this.expanded = this.config.enabled("single")
+        this.page = 0
+        if screen == Screen.Layouts { this.layoutQuery = "" }
+        if screen == Screen.Settings { this.dropdown = "" }
+        this.numericKey = ""
+        this.numericError = ""
+        this.tab = false
+        if screen == Screen.Custom { this.draft = this.config.custom }
+    }
+
+    public mut function reset() : void {
+        this.screen = Screen.Test
+        this.previous = Screen.Test
+        this.lastWarning = -1
+        this.tab = false
+        this.pending = ""
+        this.mapped = false
+        this.blink = true
+        this.hover = -1
+        this.review = false
+        this.test = Test(this.passage)
+        this.test.code = this.config.mode == Mode.Custom && this.config.enabled("code") && !this.practice
+        this.test.rules = effectiveOptions(this.config)
+        this.test.mode = this.config.mode
+        this.preedit = ""
+        this.dropdown = ""
+        this.numericKey = ""
+        this.numericError = ""
+        this.pace = this.paceSpeed()
+        this.test.free = this.config.mode == Mode.Zen && !this.practice
+    }
+
+    public mut function warningDue() : Bool {
+        if !this.timed() || !this.test.started() || this.test.finished() || numericValue(this.config,"warning") == 0 { return false }
+        let remaining := this.config.seconds - rounded(this.test.elapsedMs(this.now) / 1000.0 - 0.5)
+        if remaining > numericValue(this.config,"warning") || remaining == this.lastWarning { return false }
+        this.lastWarning = remaining
+        true
+    }
+
+    /// The layout selected for the current half of the test; empty follows the system.
+    public function activeLayoutId() : String {
+        let mode := this.config.option("fluid")
+        if mode == 0 || this.config.layoutId == "" { return this.config.layoutId }
+        let half := if this.timed() then this.test.elapsedMs(this.now) >= this.config.seconds.toDouble() * 500.0
+                    else this.test.wordIndex() * 2 >= this.test.wordCount()
+        if mode == 1 { return if half then this.config.layoutId else "" }
+        if half then "" else this.config.layoutId
+    }
+
+    /// Index of the active layout in layoutChoices, or zero for the system fallback.
+    public function activeLayout() : Int {
+        let id := this.activeLayoutId()
+        for (i in range(this.layoutChoices.length())) {
+            if this.layoutChoices[i].id == id { return i }
+        }
+        0
+    }
+
+    public mut function applyLayout() : void with Effects {
+        let id := this.activeLayoutId()
+        this.appliedLayout = id
+        let _ := keyboard.useLayout(id)
+        match keyboard.currentLayout() {
+            Error(_) => {},
+            name => { this.layout = name.toLower() },
+        }
+        let mut labels : Map[Int,String] = Map()
+        let mut hints : Map[String,String] = Map()
+        for (row in layoutRows()) {
+            for (key in row) {
+                let code := keyboard.scan(key)
+                let mut g := ""
+                match keyboard.character(key) {
+                    Error(_) => {},
+                    value => { g = value },
+                }
+                if g == "" {
+                    match keyboard.label(key) {
+                        Error(_) => {},
+                        value => { g = value },
+                    }
+                }
+                labels = labels.put(code,g)
+                if g != "" { hints = hints.put(g.toLower(),g) }
+                let mut shifted := ""
+                match keyboard.character(key,true) {
+                    Error(_) => {},
+                    value => { shifted = value },
+                }
+                if shifted != "" { hints = hints.put(shifted.toLower(),g) }
+            }
+        }
+        this.keyLabels = labels
+        this.keyHints = hints
+    }
+
+    public function layoutCharacter(scan : Int, shift : Bool, capsLock : Bool) : String with Effects {
+        if this.activeLayoutId() == "" { return "" }
+        let typed := scan == 44 || (scan >= 4 && scan <= 39 && scan != 40) ||
+                    (scan >= 45 && scan <= 56) || scan == 100
+        if !typed { return "" }
+        let mut out := ""
+        match keyboard.character(keyboard.physical(scan),shift,false,capsLock) {
+            Error(_) => {},
+            value => { out = value },
+        }
+        out
+    }
+
+    public mut function loadWordList(path : String) : Bool with Effects {
+        this.wordListPath = path
+        if path == "" {
+            this.wordList = []
+            this.wordListError = ""
+            return false
+        }
+        match readWords(path) {
+            Error(_) => {
+                this.wordList = []
+                this.wordListError = "Could not read that word list."
+                false
+            },
+            words => {
+                this.wordList = words
+                if words.isEmpty() {
+                    this.wordListError = "That word list contains no words."
+                    false
+                } else {
+                    this.wordListError = ""
+                    true
+                }
+            },
+        }
+    }
+
+    public function wordPool() : List[String] {
+        if this.config.language == WORD_LIST_INDEX && !this.wordList.isEmpty() { return this.wordList }
+        bank(this.config.language, this.words)
+    }
+
+    public function animationTime(ms : double) : double {
+        let fps := numericValue(this.config,"fps").toDouble()
+        if fps == 0.0 then ms else (ms * fps / 1000.0).floor() * 1000.0 / fps
+    }
+
+    public function advanceFor() : double {
+        let family := this.config.option("family")
+        if family >= 0 && family < this.advances.length() && this.advances[family] > 0.0 { return this.advances[family] }
+        this.advance
+    }
+
+    public function average(accuracy : Bool) : double {
+        let n := if this.history.length() < 10 then this.history.length() else 10
+        if n == 0 { return 0.0 }
+        let mut sum := 0.0
+        for (i in range(n)) { sum += if accuracy then this.history[i].accuracy else this.history[i].speed }
+        sum / n.toDouble()
+    }
+
+    public function paceSpeed() : double {
+        let mode := this.config.option("pace")
+        if mode == 1 { return this.average(false) }
+        if mode == 2 {
+            let mut best := 0.0
+            for (e in this.history) { if e.speed > best { best = e.speed } }
+            return best
+        }
+        if mode == 3 && !this.history.isEmpty() { return this.history[0].speed }
+        if mode >= 4 { return numericValue(this.config,"pace").toDouble() }
+        0.0
+    }
+
+    public mut function repeat() : void {
+        let speed := this.test.wpm(this.now)
+        this.reset()
+        if this.config.enabled("repeatPace") && !this.config.enabled("pace") { this.pace = speed }
+    }
+
+    public mut function next() : void {
+        if this.config.mode == Mode.Quote && this.test.started() && !this.test.finished() && this.config.enabled("repeatQuote") {
+            this.repeat()
+        } else { this.restart() }
+    }
+
+    public mut function restart() : void {
+        this.practice = false
+        this.source = ""
+        let c := this.config
+        if this.seed > 0 { this.seed += 1 }
+        if c.mode == Mode.Quote {
+            let list := quotes(c.language)
+            let mut index := this.seed % list.length()
+            if c.quoteSize > 0 {
+                let mut options : List[Int] = []
+                for (i in range(list.length())) {
+                    let count := list[i].body.split(" ").length()
+                    let size := if count < 10 then 1 else if count < 20 then 2 else 3
+                    if size == c.quoteSize { options = options + [i] }
+                }
+                if !options.isEmpty() { index = options[this.seed % options.length()] }
+            }
+            this.passage = list[index].body.split(" ")
+            this.source = list[index].source
+        } else if c.mode == Mode.Custom {
+            this.passage = clean(c.custom)
+            if c.enabled("code") {
+                this.passage = [line for line in c.custom.split("\r").join("").split("\n") if !clean(line).isEmpty()]
+            }
+        } else if c.mode == Mode.Zen {
+            this.passage = [""]
+        } else {
+            let pool := this.wordPool()
+            this.passage = generate(pool, if c.mode == Mode.Words then c.words else 80, c, this.seed)
+        }
+        if c.enabled("lazy") && (c.mode == Mode.Quote || c.mode == Mode.Custom) {
+            this.passage = [plain(w) for w in this.passage]
+        }
+        this.reset()
+    }
+
+    public function timed() : Bool = this.config.mode == Mode.Time && !this.practice
+
+    public mut function update(now : double) : void {
+        this.now = now
+        if this.screen != Screen.Test && this.previous != Screen.Test { return }
+        if this.timed() && this.test.started() && !this.test.finished() {
+            let end := this.test.startedAt() + this.config.seconds.toDouble() * 1000.0
+            if now >= end { this.test.finish(end) }
+        }
+        this.test.checkpoint(now)
+        if this.test.finished() && this.screen != Screen.Results {
+            let current := this.screen
+            this.results()
+            if current != Screen.Test { this.previous = Screen.Results; this.screen = current }
+        }
+    }
+
+    public mut function commit(value : String, now : double) : void {
+        this.update(now)
+        this.tab = false
+        if this.screen != Screen.Test || this.test.finished() { return }
+        if this.timed() && !this.wordPool().isEmpty() {
+            let needed := 40 + value.split(" ").length()
+            while this.test.wordCount() - this.test.wordIndex() < needed {
+                let more := generate(this.wordPool(), 80, this.config, this.seed + this.test.wordCount())
+                this.test.extend(more)
+                this.passage = this.passage + more
+            }
+        }
+        this.test.type(value, now)
+        if !this.timed() && !this.test.free && this.test.lastWordDone() { this.test.checkBurst(now); this.test.finish(now) }
+        if this.test.finished() { this.results() }
+    }
+
+    public function mistakes() : List[String] {
+        let mut missed : List[String] = []
+        for (i in range(this.test.wordCount())) {
+            if i > this.test.wordIndex() { break }
+            let letters := this.test.letters(i)
+            for (letter in letters) {
+                if letter == Letter.Wrong || letter == Letter.Extra || letter == Letter.Missed {
+                    missed = missed + [this.test.target(i).join("")]
+                    break
+                }
+            }
+        }
+        missed
+    }
+
+    public mut function results() : void {
+        let r := this.test.summary()
+        this.summaries = [r]
+        let c := r.counts
+        let chars := f"{c.correct + c.spaces}/{c.incorrect}/{c.extra}/{c.missed}"
+        let cfg := this.config
+        let mut kind := if this.practice then "practice" else modeName(cfg.mode)
+        let mut info := cfg.languageName()
+        if !this.practice && cfg.length() > 0 {
+            kind += f" {cfg.length()}"
+            if cfg.punctuation { info += " + punct" }
+            if cfg.numbers { info += " + num" }
+        }
+        this.review = cfg.enabled("review")
+        if this.test.failure != "" { kind = "failed"; info = this.test.failure }
+        this.personalBest = r.wpm > 0.0 && this.test.failure == "" && !this.practice
+        for (e in this.history) {
+            if e.kind == kind && e.info == info && e.speed >= r.wpm { this.personalBest = false }
+        }
+        this.latest = [Entry(kind, info, r.wpm, r.raw, r.accuracy, r.consistency, chars, r.seconds)]
+        if this.test.failure == "" {
+            this.history = this.latest + this.history
+            this.dirty = true
+            let random := cfg.option("random")
+            if random > 0 {
+                let mut rng := Rng.seeded(this.seed + this.history.length())
+                this.randomAccent = (this.accent() + rng.integers(1,4)) % 4
+                this.randomScheme = rng.integers(0,schemeCount())
+                this.randomLight = random == 3 || (random == 1 && rng.integers(0,2) == 1)
+            }
+        }
+        this.screen = Screen.Results
+        this.previous = Screen.Results
+    }
+}
+
+/// Physical keys drawn by the keyboard feedback map, top row first.
+public function layoutRows() : List[List[keyboard.Key]] = [
+    [keyboard.Key.Grave,keyboard.Key.Digit1,keyboard.Key.Digit2,keyboard.Key.Digit3,keyboard.Key.Digit4,
+     keyboard.Key.Digit5,keyboard.Key.Digit6,keyboard.Key.Digit7,keyboard.Key.Digit8,keyboard.Key.Digit9,
+     keyboard.Key.Digit0,keyboard.Key.Minus,keyboard.Key.Equal],
+    [keyboard.Key.Q,keyboard.Key.W,keyboard.Key.E,keyboard.Key.R,keyboard.Key.T,keyboard.Key.Y,
+     keyboard.Key.U,keyboard.Key.I,keyboard.Key.O,keyboard.Key.P,keyboard.Key.LeftBracket,
+     keyboard.Key.RightBracket,keyboard.Key.Backslash],
+    [keyboard.Key.A,keyboard.Key.S,keyboard.Key.D,keyboard.Key.F,keyboard.Key.G,keyboard.Key.H,
+     keyboard.Key.J,keyboard.Key.K,keyboard.Key.L,keyboard.Key.Semicolon,keyboard.Key.Quote],
+    [keyboard.Key.Z,keyboard.Key.X,keyboard.Key.C,keyboard.Key.V,keyboard.Key.B,keyboard.Key.N,
+     keyboard.Key.M,keyboard.Key.Comma,keyboard.Key.Period,keyboard.Key.Slash,keyboard.Key.ISO],
+    [keyboard.Key.Space],
+]
+
+/// Read the installed layouts, leaving the first choice for the system layout. Only macOS lists others.
+public function loadLayoutChoices(mut s : Trainer) : void with Effects {
+    let mut choices := Array(0, LayoutChoice("", "follow system"))
+    choices.append(LayoutChoice("", "follow system"))
+    match keyboard.availableLayouts() {
+        Error(_) => {},
+        names => {
+            for (i in range(names.length())) {
+                match keyboard.layoutID(i + 1) {
+                    Error(_) => {},
+                    id => { if id != "" { choices.append(LayoutChoice(id,names[i])) } },
+                }
+            }
+        },
+    }
+    s.layoutChoices = choices.toList()
+}

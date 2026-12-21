@@ -1,0 +1,237 @@
+import mintype.config.{Config}
+import mintype.languages.{languageNames}
+import mintype.theme.{schemeNames, fontFamilyNames}
+
+public record Setting(key : String, name : String, hint : String, values : List[String])
+
+function opt(key : String, name : String, hint : String, values : String = "off|on") : Setting =
+    Setting(key, name, hint, values.split("|"))
+
+public function sections() : List[String] =
+    ["general","behavior","goals","input","feedback","pace","live","text","lines","theme","sound","data","more"]
+
+public function options(page : Int) : List[Setting] = match page {
+    0 => [
+        Setting("language","language","Select the words and quotes to practice.",languageNames()),
+        opt("quick","quick restart","Esc moves commands to Tab.","off|tab|enter|esc"),
+        opt("caret","caret style","Preview the shape on the typing screen.","line|block|under|outline|off"),
+        opt("smooth","smooth caret","Glide between letters.","medium|off|slow|fast"),
+        opt("live","live stats","Show speed, accuracy and word burst.","off|on"),
+        opt("theme","theme","Switch between dark and light appearance.","dark|light"),
+    ],
+    1 => [
+        opt("difficulty","difficulty","Fail on an incorrect word or the first typo.","normal|expert|master"),
+        opt("repeatQuote","repeat quotes","Restart the same quote while typing.","off|typing"),
+        opt("blind","blind mode","Reveal mistakes only after the test."),
+        opt("review","always show words history","Open the word review after every test."),
+        opt("british","British English","Use British spelling in English tests."),
+        opt("lazy","lazy mode","Practice without Spanish accent marks."),
+        opt("single","single list command line","Expand the command menu by default.","manual|on"),
+    ],
+    2 => [
+        opt("minSpeed","minimum speed","Minimum WPM after the first three seconds.","off|20|40|60|80|100|120"),
+        opt("minAccuracy","minimum accuracy","Fail when accuracy falls below this percent.","off|80|90|95|100"),
+        opt("minBurst","minimum word burst","Minimum WPM for a single word.","off|20|40|60|80|100|120"),
+        opt("flex","flexible word burst","Relax the target for words over five letters."),
+        opt("quickEnd","quick end","Finish words mode even if the last letter is wrong."),
+    ],
+    3 => [
+        opt("freedom","freedom mode","Return to correctly submitted words."),
+        opt("strict","strict space","Count spaces at the start of a word."),
+        opt("stop","stop on error","Require a correction before moving on.","off|word|letter"),
+        opt("delete","delete on error","Hard variants can cross a word boundary.","off|letter|letter hard|word|word hard"),
+        opt("confidence","confidence mode","Block previous words or all backspacing.","off|on|max"),
+        opt("fluid","layoutfluid","Switch between the system and chosen layouts.","off|system → chosen|chosen → system"),
+        opt("opposite","opposite shift","Shift with the other hand. B, Y and 6 are exempt."),
+    ],
+    4 => [
+        opt("typos","indicate typos","Show your key, the target, or both.","off|below|replace|both"),
+        opt("hideExtra","hide extra letters","Keep word widths fixed after extra keys."),
+        opt("composition","composition display","Show provisional text before it is committed.","underline|below|replace"),
+        opt("focus","out of focus warning","Show a prompt when the window loses focus."),
+        opt("caps","caps lock warning","Show a warning when Caps Lock is active."),
+        opt("tips","key tips","Show shortcut hints above the footer.","on|off"),
+        opt("average","show average","Average of your last ten runs.","off|speed|accuracy|both"),
+    ],
+    5 => [
+        opt("pace","pace caret","Follow a second cursor at a target WPM.","off|avg|best|last|40|80|120"),
+        opt("repeatPace","repeated pace","Race your previous run on repeat."),
+        opt("paceStyle","pace caret style","Shape of the second cursor.","line|block|under|outline|off"),
+        opt("unit","typing speed unit","Change speed labels and graph units.","wpm|cpm|wps|cps|wph"),
+        opt("decimals","always show decimals","Show two decimal places on results."),
+        opt("zoom","start graphs at zero","Off fits the visible speed series.","on|off"),
+    ],
+    6 => [
+        opt("progress","live progress","Time left or words completed.","text|off|bar|mini|flash|flash mini"),
+        opt("speed","live speed","Display your current typing speed.","text|off|mini"),
+        opt("accuracy","live accuracy","Show correct attempts as a percentage.","text|off|mini"),
+        opt("burst","live word burst","Speed of the last submitted word.","off|text|mini"),
+        opt("color","live progress color","Color of the live indicators.","main|sub|text|black"),
+        opt("opacity","live progress opacity","Opacity of the live indicators.","100%|75%|50%|25%"),
+    ],
+    7 => [
+        opt("size","font size","Size of the test letters in points.","28|20|24|32|36"),
+        Setting("family","font family","Monospaced typing face.",fontFamilyNames()),
+        opt("highlight","highlight mode","Light up letters or whole words.","letter|off|word|next|next 2|next 3"),
+        opt("effect","typed effect","Appearance of completed words.","keep|hide|fade|dots"),
+        opt("flip","flip test colors","Make future letters brighter."),
+        opt("colorful","colorful mode","Use the accent color for test letters."),
+        opt("keymap","keymap mode","Show keyboard feedback under the test.","off|static|react|live|next"),
+    ],
+    8 => [
+        opt("width","max line width","Limit the number of characters per line.","auto|25|35|45|55"),
+        opt("tape","tape mode","Scroll one horizontal line.","off|letter|word"),
+        opt("margin","tape margin","Position the typing cursor across the line.","50%|10%|25%|75%"),
+        opt("scroll","smooth line scroll","Animate line changes and tape movement."),
+        opt("all","show all lines","Expand finite passages vertically."),
+        opt("fun","funbox","Change the generated words.","off|capitals|ALL CAPS|binary|double|reverse"),
+        opt("poly","polyglot","Mix English and Spanish in word tests."),
+    ],
+    9 => [
+        Setting("scheme","color scheme","Choose the palette family.",schemeNames()),
+        opt("auto","auto switch theme","Follow the system light and dark appearance."),
+        opt("random","random theme","Choose a palette after each test.","off|all|dark|light"),
+        opt("fit","background fit","Sizing for a local background image.","cover|contain|max"),
+        opt("accent","accent","Choose an accent for text and carets.","mint|blue|rose|amber"),
+    ],
+    10 => [
+        opt("instrument","sound instrument","Timbre for clicks, errors and time warnings.","woodblock|marimba|vibraphone|kalimba|steel drum"),
+        opt("volume","sound volume","Level of the typing instrument.","50%|0%|25%|75%|100%"),
+        opt("click","play sound on click","Play a short note for a committed key.","off|low|high|pentatonic"),
+        opt("error","play sound on error","Use a distinct note for mistakes.","off|low|high"),
+        opt("warning","play time warning","Signal the final seconds of timed tests.","off|1s|3s|5s|10s"),
+    ],
+    12 => [
+        opt("code","custom code","Paste code in custom mode. Enter starts a new line in tests."),
+        opt("unindent","code unindent on backspace","Return from leading tabs to the previous line."),
+        opt("joke","sarcastic result message","Display a joke for zero WPM."),
+        opt("confetti","PB confetti","Celebrate new personal bests."),
+        opt("check","glarses mode","Hide statistics on the results screen."),
+        opt("smoothed","smoothed burst","Average adjacent samples of the burst line."),
+        opt("fps","animation fps limit","Limit cursor, scrolling and celebration updates.","auto|15|30|60"),
+    ],
+    _ => [],
+}
+
+/// A setting whose value may be any useful integer, not only a preset.
+public function isNumeric(key : String) : Bool = match key {
+    "minSpeed" => true, "minAccuracy" => true, "minBurst" => true,
+    "pace" => true, "size" => true, "width" => true, "margin" => true,
+    "opacity" => true, "volume" => true, "warning" => true, "fps" => true,
+    _ => false,
+}
+
+/// The integer a preset index means, for settings that accept custom numbers.
+public function numericPreset(key : String, index : Int) : Int = match key {
+    "minSpeed" => [0,20,40,60,80,100,120][index],
+    "minAccuracy" => [0,80,90,95,100][index],
+    "minBurst" => [0,20,40,60,80,100,120][index],
+    "pace" => [0,0,0,0,40,80,120][index],
+    "size" => [28,20,24,32,36][index],
+    "width" => [0,25,35,45,55][index],
+    "margin" => [50,10,25,75][index],
+    "opacity" => [100,75,50,25][index],
+    "volume" => [50,0,25,75,100][index],
+    "warning" => [0,1,3,5,10][index],
+    "fps" => [0,15,30,60][index],
+    _ => 0,
+}
+
+public function numericCount(key : String) : Int = match key {
+    "minSpeed" => 7, "minAccuracy" => 5, "minBurst" => 7, "pace" => 7,
+    "size" => 5, "width" => 5, "margin" => 4, "opacity" => 4,
+    "volume" => 5, "warning" => 5, "fps" => 4, _ => 0,
+}
+
+public function hasCustomNumber(c : Config, key : String) : Bool =
+    (c.customNumbers.get(key) ?? -1) >= 0
+
+public function numericValue(c : Config, key : String) : Int {
+    let custom := c.customNumbers.get(key) ?? -1
+    if custom >= 0 then custom else numericPreset(key,c.option(key))
+}
+
+/// The option map a Test sees, with preset indices translated to their numbers.
+public function effectiveOptions(c : Config) : Map[String,Int] {
+    let mut result := c.options
+    result = result.put("minSpeed",numericValue(c,"minSpeed"))
+    result = result.put("minAccuracy",numericValue(c,"minAccuracy"))
+    result = result.put("minBurst",numericValue(c,"minBurst"))
+    result
+}
+
+public function numericUnit(key : String) : String = match key {
+    "minSpeed" => "WPM", "minBurst" => "WPM", "pace" => "WPM",
+    "minAccuracy" => "%", "margin" => "%", "opacity" => "%", "volume" => "%",
+    "size" => "px", "width" => "characters", "warning" => "seconds", "fps" => "fps",
+    _ => "",
+}
+
+public function validNumeric(key : String, value : Int) : Bool = match key {
+    "minSpeed" => value >= 1 && value <= 999,
+    "minBurst" => value >= 1 && value <= 999,
+    "pace" => value >= 1 && value <= 999,
+    "minAccuracy" => value >= 1 && value <= 100,
+    "size" => value >= 10 && value <= 96,
+    "width" => value >= 10 && value <= 200,
+    "margin" => value >= 1 && value <= 99,
+    "opacity" => value >= 0 && value <= 100,
+    "volume" => value >= 0 && value <= 100,
+    "warning" => value >= 1 && value <= 60,
+    "fps" => value >= 1 && value <= 240,
+    _ => false,
+}
+
+public function setNumeric(mut c : Config, key : String, value : Int) : void {
+    c.customNumbers = c.customNumbers.put(key,value)
+    if key == "pace" { c.choose("pace",4) }
+}
+
+public function selection(c : Config, key : String) : Int {
+    if isNumeric(key) && hasCustomNumber(c,key) { return numericCount(key) }
+    match key {
+        "language" => c.language, "quick" => c.quick, "caret" => c.caret,
+        "theme" => if c.light then 1 else 0, "live" => if c.live then 1 else 0,
+        "smooth" => if c.smooth then c.option(key) else 1,
+        _ => c.option(key),
+    }
+}
+
+public function select(mut c : Config, key : String, i : Int) : void {
+    if isNumeric(key) && i < numericCount(key) {
+        c.customNumbers = c.customNumbers.put(key,-1)
+    }
+    match key {
+        "language" => { c.language = i },
+        "quick" => { c.quick = i }, "caret" => { c.caret = i },
+        "theme" => { c.light = i == 1; c.choose("auto",0); c.choose("random",0) },
+        "live" => { c.live = i == 1 },
+        "smooth" => { c.smooth = i != 1; c.choose(key,i) },
+        _ => { c.choose(key,i) },
+    }
+    if key == "auto" && i > 0 { c.choose("random",0) }
+    if key == "random" && i > 0 { c.choose("auto",0) }
+    if key == "stop" && i > 0 { c.choose("delete",0) }
+    if key == "delete" && i > 0 { c.choose("stop",0) }
+    if key == "freedom" && i > 0 { c.choose("confidence",0) }
+    if key == "confidence" && i > 0 { c.choose("freedom",0) }
+}
+
+public function volume(c : Config) : Int = numericValue(c,"volume")
+public function instrumentProgram(c : Config) : Int = [115,12,11,108,114][c.option("instrument")]
+public function backgroundFit(c : Config) : Int = [1,0,2][c.option("fit")]
+
+public function cue(c : Config, wrong : Bool, index : Int) : Int {
+    if wrong && c.enabled("error") { return [0,36,90][c.option("error")] }
+    if c.option("click") == 3 { return [60,62,64,67,69][index % 5] }
+    [0,48,76,0][c.option("click")]
+}
+
+public function sameSide(scan : Int, left : Bool) : Bool {
+    if scan == 5 || scan == 28 || scan == 35 { return false }
+    if scan < 4 || (scan > 39 && scan < 45) || scan > 56 { return false }
+    for (n in [4,6,7,8,9,10,20,21,22,23,25,26,27,29,30,31,32,33,34,53]) {
+        if scan == n { return left }
+    }
+    !left
+}

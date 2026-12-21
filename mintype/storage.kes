@@ -1,0 +1,96 @@
+import std.json.{Json, parse, stringify}
+import mintype.preferences.{encode,restore}
+import kui.preferences as prefs
+import mintype.state.{Trainer, Entry, rounded}
+import mintype.config.{modes}
+import mintype.languages.{languageCount}
+
+function num(v : Json) : double = match v { JNumber(n) => n, _ => 0.0 }
+function str(v : Json) : String = match v { JString(x) => x, _ => "" }
+function flag(v : Json) : Bool = match v { JBool(x) => x, _ => false }
+function index(v : Json, count : Int) : Int {
+    let n := rounded(num(v))
+    if n >= 0 && n < count then n else 0
+}
+
+public function load(mut s : Trainer) : void with Effects {
+    s.stored = true
+    s.background = str(prefs.read("mintype.wallpaper"))
+    let savedWordListPath := str(prefs.read("mintype.wordlist.v1"))
+    s.wordListPath = savedWordListPath
+    let savedLayout := prefs.read("mintype.layout.v1")
+    let mut hasSavedLayout := false
+    match savedLayout {
+        JString(id) => { s.config.layoutId = id; hasSavedLayout = true },
+        _ => {},
+    }
+    match prefs.read("mintype.options.v1") {
+        JArray(a) => {
+            if a.length() == 12 {
+                s.config.language = index(a[0], languageCount())
+                let legacyLayout := index(a[1], 3)
+                s.config.caret = index(a[2], 4)
+                s.config.light = flag(a[3])
+                s.config.smooth = flag(a[4])
+                s.config.live = flag(a[5])
+                s.config.quick = index(a[6], 3)
+                s.config.punctuation = flag(a[7])
+                s.config.numbers = flag(a[8])
+                s.config.mode = modes()[index(a[9], 4)]
+                let seconds := rounded(num(a[10]))
+                let words := rounded(num(a[11]))
+                if seconds > 0 && seconds <= 120 { s.config.seconds = seconds }
+                if words > 0 && words <= 100 { s.config.words = words }
+                if !hasSavedLayout {
+                    if legacyLayout == 1 { s.config.layoutId = "com.apple.keylayout.LatinAmerican" }
+                    else if legacyLayout == 2 { s.config.layoutId = "com.apple.keylayout.US" }
+                }
+            }
+        },
+        _ => {},
+    }
+    let _ := restore(s, prefs.read("mintype.options.v2"))
+    match prefs.read("mintype.history.v1") {
+        JArray(entries) => {
+            let mut list : List[Entry] = []
+            for (entry in entries) {
+                match entry {
+                    JArray(a) => {
+                        if a.length() == 8 {
+                            list = list + [Entry(str(a[0]), str(a[1]), num(a[2]), num(a[3]), num(a[4]), num(a[5]), str(a[6]), num(a[7]))]
+                        }
+                    },
+                    _ => {},
+                }
+            }
+            s.history = list
+        },
+        _ => {},
+    }
+    if savedWordListPath != "" { let _ := s.loadWordList(savedWordListPath) }
+}
+
+function number(x : Int) : Json = Json.JNumber(x.toDouble())
+
+public function save(s : Trainer) : void with Effects {
+    if !s.stored { return }
+    let _ := prefs.write("mintype.wallpaper",Json.JString(s.background))
+    let _ := prefs.write("mintype.wordlist.v1",Json.JString(s.wordListPath))
+    let _ := prefs.write("mintype.layout.v1",Json.JString(s.config.layoutId))
+    let _ := prefs.write("mintype.options.v2", encode(s))
+    let c := s.config
+    let mut m := 0
+    for (i in range(modes().length())) { if modes()[i] == c.mode { m = i } }
+    let _ := prefs.write("mintype.options.v1", Json.JArray([
+        number(c.language), number(0), number(c.caret), Json.JBool(c.light),
+        Json.JBool(c.smooth), Json.JBool(c.live), number(c.quick), Json.JBool(c.punctuation),
+        Json.JBool(c.numbers), number(m), number(c.seconds), number(c.words)]))
+}
+
+public function persist(mut s : Trainer) : void with Effects {
+    if !s.dirty || !s.stored { return }
+    let items := [Json.JArray([Json.JString(e.kind), Json.JString(e.info), Json.JNumber(e.speed),
+        Json.JNumber(e.raw), Json.JNumber(e.accuracy), Json.JNumber(e.consistency),
+        Json.JString(e.chars), Json.JNumber(e.seconds)]) for e in s.history]
+    s.dirty = !prefs.write("mintype.history.v1", Json.JArray(items))
+}

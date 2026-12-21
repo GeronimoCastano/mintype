@@ -1,0 +1,441 @@
+import mintype.config.{Mode}
+// The typing test itself: what was typed against what was asked, and the numbers that come out.
+// Times are milliseconds from any fixed origin; the caller passes them so tests can control them.
+
+/// How one letter of a word looks.
+public enum Letter {
+    /// Not reached yet.
+    Untyped
+    /// Typed as asked.
+    Correct
+    /// Typed, but not the letter asked for.
+    Wrong
+    /// Typed past the end of the word.
+    Extra
+    /// Skipped: the word was left before this letter was typed.
+    Missed
+}
+
+/// Letter counts for the results screen and the speed formulas.
+public record Counts(
+    /// Letters typed as asked.
+    correct : Int,
+    /// Letters typed wrong.
+    incorrect : Int,
+    /// Letters typed past the end of a word.
+    extra : Int,
+    /// Letters skipped in words that were left.
+    missed : Int,
+    /// Letters of words typed entirely right.
+    correctWordChars : Int,
+    /// Spaces typed.
+    spaces : Int,
+    /// Spaces typed after a word typed entirely right.
+    correctSpaces : Int
+)
+
+/// The numbers of a finished test.
+public record Summary(
+    wpm : double,
+    raw : double,
+    accuracy : double,
+    consistency : double,
+    counts : Counts,
+    seconds : double,
+    /// The running wpm at the end of each second.
+    wpmSeries : List[double],
+    /// Cumulative raw speed, including wrong and extra letters.
+    rawSeries : List[double],
+    burstSeries : List[double],
+    /// The wrong keystrokes within each second.
+    errorSeries : List[Int]
+)
+
+// A word may run this many letters past its end, as on Monkeytype.
+const MAX_EXTRA : Int = 20
+
+/// Words per minute for a number of characters over a time: five characters make a word.
+public function perMinute(chars : Int, seconds : double) : double =
+    if seconds <= 0.0 then 0.0 else chars.toDouble() * 60.0 / 5.0 / seconds
+
+/// Monkeytype's consistency: 100 when every second had the same raw speed, falling as they spread.
+public function consistency(series : List[double]) : double {
+    if series.length() < 2 { return 100.0 }
+    let mut sum := 0.0
+    for (x in series) { sum += x }
+    let mean := sum / series.length().toDouble()
+    if mean <= 0.0 { return 0.0 }
+    let mut spread := 0.0
+    for (x in series) { spread += (x - mean) * (x - mean) }
+    let cov := (spread / series.length().toDouble()).sqrt() / mean
+    let damped := cov + cov.pow(3.0) / 3.0 + cov.pow(5.0) / 5.0
+    let value := 100.0 * (1.0 - tanh(damped))
+    if value < 0.0 then 0.0 else value
+}
+
+/// Smooth adjacent burst samples, keeping the ends fixed.
+public function smoothBurst(values : List[double]) : List[double] {
+    if values.length() < 2 { return values }
+    let mut out : List[double] = []
+    for (k in range(values.length())) {
+        let a := if k == 0 then k else k - 1
+        let b := if k + 1 == values.length() then k else k + 1
+        out = out + [(values[a] + values[k] + values[b]) / 3.0]
+    }
+    out
+}
+
+function tanh(x : double) : double {
+    let e := E.pow(2.0 * x)
+    (e - 1.0) / (e + 1.0)
+}
+
+function whole(x : double) : Int = match x.floor().checkedToInt() { n => n, _ => 0 }
+
+/// One test: the words asked for, what has been typed, and a per-second record.
+public class Test {
+    public var code : Bool = false
+    public var free : Bool = false
+    public var rules : Map[String,Int] = Map()
+    public var mode : Mode = Mode.Time
+    function option(key : String) : Int = this.rules.get(key) ?? 0
+    function enabled(key : String) : Bool = this.option(key) > 0
+    public var failure : String = ""
+    public var lastBurst : double = 0.0
+    public var shiftError : Bool = false
+    private var bursts : Array[double] = Array(0,0.0)
+    private var wordStart : double = -1.0
+
+    public function errors() : Int = this.wrongKeys
+
+    public mut function fail(reason : String, now : double) : void {
+        if this.finished() { return }
+        this.failure = reason
+        this.finish(now)
+    }
+
+    public mut function checkpoint(now : double) : void {
+        if this.started() && !this.finished() {
+            this.closeSeconds(whole(this.elapsedMs(now) / 1000.0))
+            let minimum := this.option("minSpeed")
+            if minimum > 0 && this.elapsedMs(now) >= 3000.0 && this.wpm(now) < minimum.toDouble() {
+                this.fail("minimum speed", now)
+            }
+        }
+    }
+
+    public mut function checkBurst(now : double) : void {
+        if this.wordStart < 0.0 || now <= this.wordStart { return }
+        let length := this.inputs[this.current].length()
+        this.lastBurst = perMinute(length, (now - this.wordStart) / 1000.0)
+        let second := whole(this.elapsedMs(now) / 1000.0)
+        while this.bursts.length() <= second { this.bursts.append(0.0) }
+        this.bursts[second] = this.lastBurst
+        this.wordStart = -1.0
+        let mut minimum := this.option("minBurst").toDouble()
+        if this.enabled("flex") && length > 5 { minimum *= 5.0 / length.toDouble() }
+        if this.lastBurst < minimum { this.fail("minimum word burst", now) }
+    }
+    private var targets : List[List[String]]
+    private var inputs : Array[List[String]]
+    private var current : Int
+    private var startMs : double
+    private var endMs : double
+    private var correctKeys : Int
+    private var wrongKeys : Int
+    private var keysPerSecond : Array[Int]
+    private var errorsPerSecond : Array[Int]
+    private var cumulative : Array[double] = Array(0, 0.0)
+    private var wpmPerSecond : Array[double]
+
+    new(words : List[String]) {
+        this.targets = [[g for g in w.graphemes()] for w in words]
+        this.inputs = Array(0, [])
+        for (w in words) { this.inputs.append([]) }
+        this.current = 0
+        this.startMs = -1.0
+        this.endMs = -1.0
+        this.correctKeys = 0
+        this.wrongKeys = 0
+        this.keysPerSecond = Array(0, 0)
+        this.errorsPerSecond = Array(0, 0)
+        this.wpmPerSecond = Array(0, 0.0)
+    }
+
+    /// Adds words at the end, for a timed test that runs past the words it started with.
+    public mut function extend(words : List[String]) : void {
+        this.targets = this.targets + [[g for g in w.graphemes()] for w in words]
+        while this.inputs.length() < this.targets.length() { this.inputs.append([]) }
+    }
+
+    /// The number of words asked for so far.
+    public function wordCount() : Int = this.targets.length()
+    /// The word the caret is in.
+    public function wordIndex() : Int = this.current
+    /// The letters of a word, as graphemes.
+    public function target(word : Int) : List[String] = this.targets[word]
+    /// What was typed in a word, as graphemes.
+    public function typed(word : Int) : List[String] = this.inputs[word]
+    /// True once the first letter is typed.
+    public function started() : Bool = this.startMs >= 0.0
+    /// True once the test is over.
+    public function finished() : Bool = this.endMs >= 0.0
+    /// When the first letter was typed.
+    public function startedAt() : double = this.startMs
+
+    /// Milliseconds from the first letter to now, or to the end once finished.
+    public function elapsedMs(now : double) : double {
+        if !this.started() { return 0.0 }
+        let until := if this.finished() then this.endMs else now
+        until - this.startMs
+    }
+
+    function at(word : Int) : String = this.targets[word].join("")
+    function wordRight(word : Int) : Bool = this.inputs[word].join("") == this.at(word)
+
+    /// Types text into the current word. Several letters, as an input method commits them, are
+    /// typed one after another.
+    public mut function type(text : String, now : double) : void {
+        if this.finished() || this.current >= this.targets.length() { return }
+        for (g in text.graphemes()) {
+            if this.finished() { break }
+            if this.code && g == "\n" { this.space(now) }
+            else if !this.code && g == " " && !(this.enabled("strict") && this.typed(this.current).isEmpty()) {
+                this.space(now)
+            } else { this.letter(g, now) }
+            this.shiftError = false
+        }
+    }
+
+    mut function letter(g : String, now : double) : void {
+        if this.finished() || this.current >= this.targets.length() { return }
+        if !this.started() { this.startMs = now }
+        if this.wordStart < 0.0 { this.wordStart = now }
+        if this.free {
+            let prefix := this.targets.slice(0, this.current)
+            this.targets = prefix + [this.inputs[this.current] + [g]]
+        }
+        let word := this.targets[this.current]
+        let input := this.inputs[this.current]
+        if input.length() >= word.length() + MAX_EXTRA { return }
+        let position := input.length()
+        let right := this.free || (!this.shiftError && position < word.length() && word[position] == g)
+        this.key(right, now)
+        if this.finished() { return }
+        if !right && !this.free {
+            // An incorrect shift is an error, but gives no character to keep.
+            if this.shiftError { return }
+            if this.option("stop") == 2 { return }
+            let del := this.option("delete")
+            if del > 0 {
+                if position == 0 && (del == 2 || del == 4) && this.current > 0 {
+                    this.current -= 1
+                    if del == 4 { this.inputs[this.current] = [] }
+                    this.wordStart = -1.0
+                    return
+                }
+                let previous := this.typed(this.current)
+                if del >= 3 { this.inputs[this.current] = [] }
+                else if !previous.isEmpty() { this.inputs[this.current] = previous.slice(0, previous.length() - 1) }
+                return
+            }
+        }
+        this.inputs[this.current] = input + [g]
+        if this.current == this.wordCount() - 1 && !this.free && this.mode == Mode.Words &&
+           this.enabled("quickEnd") && position + 1 == word.length() && this.option("stop") == 0 {
+            this.checkBurst(now)
+            this.finish(now)
+        }
+    }
+
+    mut function key(right : Bool, now : double) : void {
+        let second := whole((now - this.startMs) / 1000.0)
+        this.closeSeconds(second)
+        while this.keysPerSecond.length() <= second {
+            this.keysPerSecond.append(0)
+            this.errorsPerSecond.append(0)
+        }
+        this.keysPerSecond[second] += 1
+        if right { this.correctKeys += 1 } else {
+            this.wrongKeys += 1
+            this.errorsPerSecond[second] += 1
+            if this.option("difficulty") == 2 { this.fail("master", now) }
+            let minAcc := this.option("minAccuracy")
+            if this.accuracy() < minAcc.toDouble() { this.fail("minimum accuracy", now) }
+        }
+    }
+
+    // Records the running wpm for every second before `second` that has not been recorded.
+    mut function closeSeconds(second : Int) : void {
+        while this.wpmPerSecond.length() < second {
+            let done := this.wpmPerSecond.length() + 1
+            let c := this.counts()
+            this.cumulative.append(perMinute(c.correct + c.incorrect + c.extra + c.spaces, done.toDouble()))
+            this.wpmPerSecond.append(perMinute(c.correctWordChars + c.correctSpaces, done.toDouble()))
+        }
+    }
+
+    /// Leaves the current word for the next. A space in an empty word does nothing.
+    public mut function space(now : double) : void {
+        if this.finished() || this.current >= this.targets.length() { return }
+        if this.inputs[this.current].isEmpty() { return }
+        let right := this.wordRight(this.current)
+        this.key(right, now)
+        if !right && this.option("difficulty") == 1 { this.fail("expert", now) }
+        if this.finished() || (!right && this.enabled("stop")) { return }
+        this.checkBurst(now)
+        if this.finished() { return }
+        if this.free { this.extend([""]) }
+        this.current += 1
+        if this.current >= this.targets.length() { this.finish(now) }
+    }
+
+    /// Deletes the last letter. In an empty word it goes back into the previous word, but only
+    /// when that word was typed wrong.
+    public mut function backspace() : void {
+        if this.finished() || this.option("confidence") == 2 { return }
+        let input := this.inputs[this.current]
+        if input.isEmpty() {
+            if this.current > 0 && !this.enabled("confidence") && (this.free || this.enabled("freedom") || !this.wordRight(this.current - 1)) {
+                this.current -= 1
+                if this.free { this.targets = this.targets.slice(0, this.current + 1) }
+            }
+            return
+        }
+        if this.code && this.enabled("unindent") && this.current > 0 && !this.enabled("confidence") && input.join("").split("\t").join("") == "" {
+            this.inputs[this.current] = []
+            this.current -= 1
+            this.wordStart = -1.0
+            return
+        }
+        this.inputs[this.current] = input.slice(0, input.length() - 1)
+        if this.free { this.targets = this.targets.slice(0, this.current) + [this.inputs[this.current]] }
+    }
+
+    /// Deletes the whole current word, or goes back into a previous wrong word and clears it.
+    public mut function deleteWord() : void {
+        if this.finished() || this.option("confidence") == 2 { return }
+        if this.inputs[this.current].isEmpty() {
+            if this.current > 0 && !this.enabled("confidence") && (this.free || this.enabled("freedom") || !this.wordRight(this.current - 1)) {
+                this.current -= 1
+                if this.free { this.targets = this.targets.slice(0, this.current + 1) }
+            } else { return }
+        }
+        this.inputs[this.current] = []
+        if this.free { this.targets = this.targets.slice(0, this.current) + [[]] }
+    }
+
+    /// True when the last word is typed entirely right, which ends a words test without a space.
+    public function lastWordDone() : Bool =
+        this.current == this.targets.length() - 1 && this.wordRight(this.current)
+
+    /// Ends the test.
+    public mut function finish(now : double) : void {
+        if this.finished() { return }
+        if !this.started() { this.startMs = now }
+        this.endMs = now
+    }
+
+    /// How each letter of a word looks: one entry per asked letter, then one per extra letter.
+    public function letters(word : Int) : List[Letter] {
+        let asked := this.targets[word]
+        let input := this.inputs[word]
+        let left := word < this.current
+        let mut out : List[Letter] = []
+        for (i in range(asked.length())) {
+            out = out + [if i < input.length() then (if input[i] == asked[i] then Letter.Correct else Letter.Wrong)
+                         else if left then Letter.Missed else Letter.Untyped]
+        }
+        for (i in range(asked.length(), input.length())) { out = out + [Letter.Extra] }
+        out
+    }
+
+    /// The letter counts so far. The word in progress counts as right while it has no mistake.
+    public function counts() : Counts {
+        let mut correct := 0
+        let mut incorrect := 0
+        let mut extra := 0
+        let mut missed := 0
+        let mut wordChars := 0
+        let mut spaces := 0
+        let mut correctSpaces := 0
+        let last := if this.current < this.targets.length() then this.current else this.targets.length() - 1
+        for (w in range(last + 1)) {
+            let asked := this.targets[w]
+            let input := this.inputs[w]
+            let left := w < this.current
+            let mut wrong := false
+            for (i in range(input.length())) {
+                if i >= asked.length() { extra += 1; wrong = true }
+                else if input[i] == asked[i] { correct += 1 }
+                else { incorrect += 1; wrong = true }
+            }
+            if left {
+                missed += if input.length() < asked.length() then asked.length() - input.length() else 0
+                spaces += 1
+                if !wrong && input.length() == asked.length() {
+                    wordChars += asked.length()
+                    correctSpaces += 1
+                }
+            } else if !wrong {
+                wordChars += input.length()
+            }
+        }
+        Counts(correct = correct, incorrect = incorrect, extra = extra, missed = missed,
+               correctWordChars = wordChars, spaces = spaces, correctSpaces = correctSpaces)
+    }
+
+    /// The speed so far, counting only words typed right and the spaces after them.
+    public function wpm(now : double) : double {
+        let c := this.counts()
+        perMinute(c.correctWordChars + c.correctSpaces, this.elapsedMs(now) / 1000.0)
+    }
+
+    /// The speed so far, counting everything typed.
+    public function raw(now : double) : double {
+        let c := this.counts()
+        perMinute(c.correct + c.incorrect + c.extra + c.spaces, this.elapsedMs(now) / 1000.0)
+    }
+
+    /// The share of keystrokes that were right, in percent. Corrected mistakes still count.
+    public function accuracy() : double {
+        let total := this.correctKeys + this.wrongKeys
+        if total == 0 then 100.0 else this.correctKeys.toDouble() * 100.0 / total.toDouble()
+    }
+
+    /// The numbers of the test. Call it once the test is finished.
+    public mut function summary() : Summary {
+        let ms := this.elapsedMs(this.endMs)
+        let seconds := ms / 1000.0
+        let full := whole(seconds)
+        let partial := seconds - full.toDouble()
+        // A last part-second shorter than half a second folds into the second before it.
+        let buckets := if partial >= 0.5 || full == 0 then full + 1 else full
+        this.closeSeconds(buckets)
+        while this.keysPerSecond.length() < buckets {
+            this.keysPerSecond.append(0)
+            this.errorsPerSecond.append(0)
+        }
+        let mut wpmSeries : List[double] = []
+        let mut keyRates : List[double] = []
+        let mut burst : List[double] = []
+        let mut rawSeries : List[double] = []
+        let mut errorSeries : List[Int] = []
+        for (k in range(buckets)) {
+            let span := if k == buckets - 1 then seconds - k.toDouble() else 1.0
+            let folds := k == buckets - 1 && this.keysPerSecond.length() > buckets
+            let keys := if folds then this.keysPerSecond[k] + this.keysPerSecond[k + 1] else this.keysPerSecond[k]
+            let errors := if folds then this.errorsPerSecond[k] + this.errorsPerSecond[k + 1] else this.errorsPerSecond[k]
+            wpmSeries = wpmSeries + [if k == buckets - 1 then this.wpm(this.endMs) else this.wpmPerSecond[k]]
+            let rate := perMinute(keys,span)
+            keyRates = keyRates + [rate]
+            let j := if folds && this.bursts.length() > k+1 then k+1 else k
+            burst = burst + [if j < this.bursts.length() && this.bursts[j] > 0.0 then this.bursts[j] else rate]
+            rawSeries = rawSeries + [if k == buckets - 1 then this.raw(this.endMs) else this.cumulative[k]]
+            errorSeries = errorSeries + [errors]
+        }
+        Summary(wpm = this.wpm(this.endMs), raw = this.raw(this.endMs), accuracy = this.accuracy(),
+                consistency = consistency(keyRates), counts = this.counts(), seconds = seconds,
+                wpmSeries = wpmSeries, rawSeries = rawSeries, burstSeries = burst, errorSeries = errorSeries)
+    }
+}

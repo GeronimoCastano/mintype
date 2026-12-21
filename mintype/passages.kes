@@ -1,0 +1,77 @@
+import std.random
+import mintype.config.{Config}
+import mintype.languages.{Quote,languageWords,languageQuotes}
+
+public function quotes(language : Int) : List[Quote] {
+    languageQuotes(language)
+}
+
+public function bank(language : Int, english : List[String]) : List[String] {
+    if language == 0 then english else languageWords(language)
+}
+
+public function clean(value : String) : List[String] =
+    [w for w in value.split("\n").join(" ").split("\r").join(" ").split("\t").join(" ").split(" ") if w != ""]
+
+public function plain(w : String) : String {
+    let a := ["á","é","í","ó","ú","ü","Á","É","Í","Ó","Ú","Ü","ñ","Ñ"]
+    let b := ["a","e","i","o","u","u","A","E","I","O","U","U","n","N"]
+    let mut result := w
+    for (i in range(a.length())) { result = result.split(a[i]).join(b[i]) }
+    result
+}
+
+/// The seed also makes a specific practice passage reproducible in tests.
+public function generate(pool : List[String], n : Int, cfg : Config, seed : Int) : List[String] {
+    if pool.isEmpty() { return [] }
+    let mut rng := Rng.seeded(seed)
+    let mut cap := cfg.punctuation
+    let mut end := 5
+    let mut number := 2
+    let mut last := -1
+    let mut result : List[String] = []
+    let other := languageWords(if cfg.language == 0 then 1 else 0)
+    let british := ["colour","favour","centre","theatre","neighbour","travelled","labour","defence"]
+    let fun := cfg.option("fun")
+    for (i in range(n)) {
+        let r := rng.integers(1, 2147483647)
+        let mut index := if seed == 0 then i % pool.length() else r % pool.length()
+        if index == last { index = (index + 1) % pool.length() }
+        last = index
+        let mut w := pool[index]
+        if cfg.enabled("british") && cfg.language == 0 && i % 7 == 0 { w = british[r % british.length()] }
+        if cfg.enabled("poly") && i % 2 == 1 { w = other[r % other.length()] }
+        if cfg.enabled("lazy") { w = plain(w) }
+        if fun == 2 { w = w.toUpper() }
+        if fun == 3 { w = ["01011","101","1101","001","10110"][r % 5] }
+        if fun == 4 {
+            let mut doubled := ""
+            for (g in w.graphemes()) { doubled += g + g }
+            w = doubled
+        }
+        if fun == 5 {
+            let mut backwards := ""
+            for (g in w.graphemes()) { backwards = g + backwards }
+            w = backwards
+        }
+        if cfg.numbers && i == number {
+            w = f"{r % 997 + 2}"
+            number += rng.integers(4, 10)
+        }
+        if cap || fun == 1 {
+            let g := [c for c in w.graphemes()]
+            w = g[0].toUpper() + g.slice(1, g.length()).join("")
+            cap = false
+        }
+        if cfg.punctuation {
+            if i == end || i == n - 1 {
+                let marks := [".", ".", "!", "?"]
+                w += marks[r % 4]
+                end += rng.integers(5, 12)
+                cap = true
+            } else if i == end - 3 && r % 2 == 0 { w += "," }
+        }
+        result = result + [w]
+    }
+    result
+}

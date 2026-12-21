@@ -1,0 +1,8 @@
+.DS_Store
+build/
+__pycache__/
+/AGENTS.md
+/CLAUDE.md
+/FINDINGS.md
+/design/
+/tests/

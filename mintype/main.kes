@@ -1,0 +1,320 @@
+import mintype.indicators.{stats,indicators}
+import mintype.options.{cue,sameSide,volume,instrumentProgram,backgroundFit}
+import kui.session.{systemTheme,eventMods,midiOpen,midiMix,midiNote,midiSilence,placeWindowButtons}
+import kui.ui.{image}
+import kui.app.{ABSOLUTE,run, Ui, ALIGN, JUSTIFY, WINDOW_RESIZABLE}
+import kui.ui.{Node, box, text}
+import std.fs
+import std.time
+import kui.clipboard
+import kui.session.{eventX, eventY, nodeWidth, nodeHeight, nodeIsNull, headless, setChrome}
+import mintype.settings.{settings, other, applyCustom, commitNumeric}
+import mintype.results.{results, history}
+import mintype.storage.{load, persist, save}
+import mintype.layout.{compose}
+import mintype.languages.{languageCount, languageWords}
+import kui.events.{Kind}
+import kui.keyboard.{Key, changed}
+import kui.session.{AppRef, fontLoad, customTextInput, eventIs, EventKind, eventText, frameTimeMs, every, textWidth, nodeFind, nodeX, nodeViewportY}
+import mintype.surface.{wordsArea, arrange, pitch, offset}
+import mintype.theme.{BG, TEXT, MONO, MONO_SLOT, CONTENT_WIDTH, WORD_SIZE, LINE_PITCH,
+    SPACE_MONO_SLOT, SPACE_MONO, IBMPLEX_MONO_SLOT, IBMPLEX_MONO,
+    FIRA_CODE_SLOT, FIRA_CODE, ANONYMOUS_PRO_SLOT, ANONYMOUS_PRO}
+import mintype.state.{Trainer, Screen, loadLayoutChoices}
+import mintype.chrome.{logo, header, modeBar, footer}
+import mintype.icons.{icon}
+
+// Common English words for generated passages.
+let SAMPLE := languageWords(0)
+
+// Loads the bundled typefaces before the first frame. Without them the words would draw in the sans face.
+function start(mut s : Trainer, app : AppRef) : void or Error with Effects {
+    placeWindowButtons(app, 28.0, 26.0, 20.0)
+    let robotoPath := fs.resource("fonts/RobotoMono.ttf").resolve()?
+    if !fontLoad(app, MONO_SLOT, robotoPath, 400, false)? {
+        return RuntimeError.Io(f"Roboto Mono did not load from {robotoPath}")
+    }
+    let spacePath := fs.resource("fonts/SpaceMono.ttf").resolve()?
+    if !fontLoad(app, SPACE_MONO_SLOT, spacePath, 400, false)? {
+        return RuntimeError.Io(f"Space Mono did not load from {spacePath}")
+    }
+    let plexPath := fs.resource("fonts/IBMPlexMono.ttf").resolve()?
+    if !fontLoad(app, IBMPLEX_MONO_SLOT, plexPath, 400, false)? {
+        return RuntimeError.Io(f"IBM Plex Mono did not load from {plexPath}")
+    }
+    let firaPath := fs.resource("fonts/FiraCode.ttf").resolve()?
+    if !fontLoad(app, FIRA_CODE_SLOT, firaPath, 400, false)? {
+        return RuntimeError.Io(f"Fira Code did not load from {firaPath}")
+    }
+    let anonymousPath := fs.resource("fonts/AnonymousPro.ttf").resolve()?
+    if !fontLoad(app, ANONYMOUS_PRO_SLOT, anonymousPath, 400, false)? {
+        return RuntimeError.Io(f"Anonymous Pro did not load from {anonymousPath}")
+    }
+    let size := whole(WORD_SIZE)
+    s.advances = [
+        textWidth(app, "mmmmmmmmmm", size, MONO, 400, false) / 10.0,
+        textWidth(app, "mmmmmmmmmm", size, 1, 400, false) / 10.0,
+        textWidth(app, "mmmmmmmmmm", size, SPACE_MONO, 400, false) / 10.0,
+        textWidth(app, "mmmmmmmmmm", size, IBMPLEX_MONO, 400, false) / 10.0,
+        textWidth(app, "mmmmmmmmmm", size, FIRA_CODE, 400, false) / 10.0,
+        textWidth(app, "mmmmmmmmmm", size, ANONYMOUS_PRO, 400, false) / 10.0,
+    ]
+    s.advance = s.advances[0]
+    if !headless(app) {
+        load(s)
+        s.seed = time.monotonic() % 1000000000 + 1
+        s.restart()
+    }
+    if s.config.layoutId != "" { loadLayoutChoices(s) }
+    s.applyLayout()
+    customTextInput(app, true)
+    let _ := every(app, 250.0, 0)?
+}
+
+function play(mut s : Trainer, app : AppRef, note : Int) : void with Effects {
+    if note == 0 || headless(app) || volume(s.config) == 0 { return }
+    let program := instrumentProgram(s.config)
+    if !s.audioReady || s.audioProgram != program {
+        s.audioProgram = program
+        s.audioReady = midiOpen(program)
+    }
+    if s.audioReady {
+        midiSilence()
+        midiMix(volume(s.config),0)
+        midiNote(note,90)
+    }
+}
+
+function enter(mut s : Trainer, app : AppRef, value : String) : void with Effects {
+    let before := s.test.errors()
+    s.commit(value,frameTimeMs(app))
+    play(s,app,cue(s.config,s.test.errors() > before,whole(s.now)))
+}
+
+function input(mut s : Trainer, app : AppRef) : Bool or Error with Effects {
+    let now := frameTimeMs(app)
+    s.update(now)
+    if s.activeLayoutId() != s.appliedLayout { s.applyLayout() }
+    if s.screen == Screen.Settings && s.category == 0 && eventIs(app,EventKind.DropFiles) {
+        let path := eventText(app,false)?
+        if s.loadWordList(path) {
+            s.config.language = 6
+            s.restart()
+            s.open(Screen.Settings)
+            s.notice = f"Loaded {s.wordList.length()} words."
+            save(s)
+        } else { s.notice = s.wordListError }
+    }
+    if s.screen == Screen.Settings && s.category == 9 && eventIs(app,EventKind.DropFiles) {
+        let path := eventText(app,false)?
+        let ext := path.toLower()
+        if (ext.endsWith(".png") || ext.endsWith(".jpg") || ext.endsWith(".jpeg")) && fs.exists(path) {
+            s.background = path
+            s.notice = "Background selected."
+            save(s)
+        } else { s.notice = "Choose a PNG or JPEG file." }
+    }
+    if s.config.enabled("auto") { s.config.light = systemTheme(app) == 1 }
+    if eventIs(app, EventKind.Focus) { s.focused = true }
+    if eventIs(app, EventKind.Blur) { s.focused = false; s.lostAt = now; s.preedit = ""; s.held = false }
+    if eventIs(app, EventKind.ImePreedit) { s.preedit = eventText(app,false)? }
+    if s.warningDue() { play(s,app,84) }
+    if changed() { s.applyLayout() }
+    if eventIs(app, EventKind.Timer) { s.blink = whole(now / 500.0) % 2 == 0 }
+    if eventIs(app, EventKind.Blur) { s.tab = false; s.pending = ""; s.mapped = false }
+    if eventIs(app, EventKind.TextInput) || eventIs(app, EventKind.ImeCommit) {
+        s.preedit = ""
+        let value := eventText(app, false)?
+        if s.screen == Screen.Settings && s.numericKey != "" {
+            for (g in digitsOnly(value).graphemes()) {
+                if s.numericDraft.length() < 4 { s.numericDraft += g }
+            }
+        }
+        if s.screen == Screen.Commands && value == ">" { s.expanded = true }
+        if s.screen == Screen.Custom { s.draft += value }
+        else if s.screen == Screen.Layouts { s.layoutQuery += value.toLower(); s.page = 0 }
+        else if s.screen == Screen.Test {
+            s.lastKey = value.toLower()
+            if !s.mapped { enter(s,app,value) }
+        }
+        s.mapped = false
+    }
+    if s.screen == Screen.Results && eventIs(app, EventKind.PointerMove) {
+        let plot := nodeFind(app, "plot")
+        s.hover = -1
+        if !nodeIsNull(plot) {
+            let x := eventX(app).toDouble() - nodeX(app, plot)
+            let y := eventY(app).toDouble() - nodeViewportY(app, plot)
+            if x >= 0.0 && x <= nodeWidth(app, plot) && y >= 0.0 && y <= nodeHeight(app, plot) {
+                let last := s.summaries[0].wpmSeries.length() - 1
+                let index := whole(0.5 + (x - 5.0) * last.toDouble() / 750.0)
+                s.hover = if index < 0 then 0 else if index > last then last else index
+            }
+        }
+    }
+    if eventIs(app, EventKind.Blur) { s.hover = -1 }
+    persist(s)
+    if s.lastLight != s.light() {
+        setChrome(app, s.colors().bg, s.colors().ink)?
+        s.lastLight = s.light()
+    }
+    if s.screen != Screen.Test || eventIs(app, EventKind.PointerMove) { return false }
+    let area := nodeFind(app, "words")
+    let lines := arrange(s)
+    customTextInput(app, true, nodeX(app, area) + offset(s,lines) + lines.caret.x,
+        nodeViewportY(app, area) + (lines.caret.line - lines.first).toDouble() * pitch(s) + 5.0, 32.0)
+    false
+}
+
+function whole(n : double) : Int = match n.floor().checkedToInt() { x => x, _ => 0 }
+
+function digitsOnly(value : String) : String =
+    [g for g in value.graphemes() if "0123456789".contains(g)].join("")
+
+function view(s : Trainer, mut ui : Ui[Trainer]) : Node or Error {
+    ui.now = s.animationTime(ui.now)
+    ui.settings(t => { t.open(Screen.Settings) })?
+    let _ := ui.events.on("", Kind.KeyUp, (t,e) => { t.held = false })
+    let _ := ui.events.on("", Kind.KeyDown, (t, e) => {
+        t.mapped = false
+        let mods := eventMods(e.app)
+        t.caps = (mods & 8192) != 0
+        t.held = true
+        t.keyTime = frameTimeMs(e.app)
+        t.lastKey = if e.code == Key.Space then " " else t.layoutCharacter(e.scan,false,t.caps)
+        t.test.shiftError = t.config.enabled("opposite") && e.shift && sameSide(e.scan,(mods & 1) != 0)
+        if t.screen == Screen.Settings && t.numericKey != "" {
+            if e.code == Key.Backspace {
+                e.preventDefault()
+                let chars := [g for g in t.numericDraft.graphemes()]
+                if !chars.isEmpty() { t.numericDraft = chars.slice(0, chars.length() - 1).join("") }
+            } else if e.code == Key.Enter {
+                e.preventDefault()
+                commitNumeric(t)
+            } else if e.code == Key.Escape {
+                e.preventDefault()
+                t.numericKey = ""
+                t.numericError = ""
+            } else if e.code == Key.Space || e.code == Key.Tab {
+                e.preventDefault()
+            }
+            return
+        }
+        if t.screen == Screen.Settings && t.dropdown != "" && e.code == Key.Escape {
+            e.preventDefault()
+            t.dropdown = ""
+            return
+        }
+        if t.screen == Screen.Test && t.test.code && (e.code == Key.Enter || e.code == Key.Tab) {
+            e.preventDefault()
+            enter(t,e.app,if e.code == Key.Enter then "\n" else "\t")
+            return
+        }
+        if (t.screen == Screen.Test || t.screen == Screen.Results) && t.config.quick == 3 {
+            if e.code == Key.Tab { e.preventDefault(); t.open(Screen.Commands); return }
+            if e.code == Key.Escape { e.preventDefault(); t.next(); return }
+        }
+        if e.code == Key.Escape {
+            e.preventDefault()
+            if t.screen == Screen.Test || t.screen == Screen.Results { t.open(Screen.Commands) }
+            else if t.screen == Screen.Layouts { t.page = 0; t.screen = Screen.Settings }
+            else { t.screen = t.previous }
+            return
+        }
+        if t.screen == Screen.Custom {
+            if e.code == Key.Enter { e.preventDefault(); applyCustom(t) }
+            if e.code == Key.V && e.primary { e.preventDefault(); t.draft += clipboard.read(e.app)? }
+            if e.code == Key.Backspace {
+                let chars := [g for g in t.draft.graphemes()]
+                if !chars.isEmpty() { t.draft = chars.slice(0, chars.length() - 1).join("") }
+            }
+            return
+        }
+        if t.screen == Screen.Layouts {
+            if e.code == Key.Backspace {
+                let chars := [g for g in t.layoutQuery.graphemes()]
+                if !chars.isEmpty() { t.layoutQuery = chars.slice(0, chars.length() - 1).join("") }
+                t.page = 0
+            }
+            return
+        }
+        if t.screen != Screen.Test && t.screen != Screen.Results { return }
+        let armed := t.tab
+        t.tab = e.code == Key.Tab
+        if t.tab || e.code == Key.Enter || e.code == Key.Space { e.preventDefault() }
+        if e.repeat && (t.tab || e.code == Key.Enter) { return }
+        if e.code == Key.Enter && t.screen == Screen.Test && t.test.free && t.test.started() && !armed {
+            t.test.finish(frameTimeMs(e.app))
+            t.results()
+            persist(t)
+            return
+        }
+        if (t.tab && t.config.quick == 1) || (e.code == Key.Enter && (armed || t.screen == Screen.Results || t.config.quick == 2)) {
+            t.next()
+            return
+        }
+        if t.screen != Screen.Test { return }
+        if e.code == Key.Backspace {
+            t.update(frameTimeMs(e.app))
+            if t.pending != "" { t.pending = "" }
+            else if e.alt || e.control || e.meta { t.test.deleteWord() } else { t.test.backspace() }
+        }
+        if !e.alt && !e.control && !e.meta && t.activeLayoutId() != "" {
+            let g := t.layoutCharacter(e.scan,e.shift,t.caps)
+            if g != "" {
+                t.mapped = true
+                if g == "´" || g == "¨" { t.pending = g }
+                else {
+                    enter(t,e.app,compose(t.pending,g))
+                    t.pending = ""
+                    persist(t)
+                }
+            }
+        }
+        return
+    })
+    let p := s.colors()
+    let mut background : List[Node] = []
+    if s.background != "" {
+        background = [box(position = ABSOLUTE, left = 0.0, top = 0.0, opacity = 0.18, pointerEvents = false,
+            children = [image("wallpaper",s.background,ui.width,ui.height,fit = backgroundFit(s.config))])]
+    }
+    if s.screen != Screen.Test {
+        let page := match s.screen {
+            Results => results(s, ui)?,
+            History => history(s, ui)?,
+            Settings => settings(s, ui)?,
+            _ => other(s, ui)?,
+        }
+        return box(fill = "both", fillColor = p.bg, align = ALIGN.center, paddingTop = 34.0, paddingBottom = 22.0, children = background + [
+            header(s, ui)?, box(grow = 1.0, justify = JUSTIFY.center, children = [page]), footer(s),
+        ])
+    }
+    let restart := ui.on(t => { t.next() })?
+    let language := ui.on(t => { t.config.language = (t.config.language + 1) % languageCount(); t.restart(); save(t) })?
+    let active := s.test.started()
+    let top := if active then box(width = CONTENT_WIDTH, height = 50.0, justify = JUSTIFY.center, children = [logo(p)])
+               else header(s, ui)?
+    let bar := if active then box(height = 38.0) else modeBar(s, ui)?
+    let title := if s.source != "" then s.source else if s.test.free then "type freely · enter to finish" else s.config.languageName()
+    let caption := if active then stats(s) else if s.test.free || s.source != "" then text(title, size = 14.0, textColor = p.sub, fontFamily = MONO) else box(key = "language", role = "button", msg = language, cursor = 1,
+        children = [text(title, size = 14.0, fontFamily = MONO, textColor = p.sub, hoverTextColor = p.main)])
+    box(fill = "both", fillColor = p.bg, align = ALIGN.center, paddingTop = 34.0, paddingBottom = 22.0, children = background + [
+        top,
+        box(marginTop = 8.0, children = [bar]),
+        box(grow = 1.0, align = ALIGN.center, justify = JUSTIFY.center, children = [
+            box(width = CONTENT_WIDTH, height = 34.0, justify = JUSTIFY.center,
+                align = if active then ALIGN.start else ALIGN.center, children = [caption]),
+            wordsArea(s, ui),
+            indicators(s),
+            box(key = "restart", role = "button", label = "restart test", msg = restart, cursor = 1,
+                marginTop = 22.0, width = 42.0, height = 36.0, align = ALIGN.center, justify = JUSTIFY.center,
+                radius = 6.0, hoverFillColor = p.panel, children = [icon("restart", 20.0, p.sub)]),
+        ]),
+        box(opacity = if active then 0.0 else 1.0, children = [footer(s)]),
+    ])
+}
+
+let mut trainer := Trainer(SAMPLE)
+run("mintype", 1280, 800, trainer, view, barColor = BG, textColor = TEXT, mode = WINDOW_RESIZABLE,
+    onStart = start, onEvent = input)?

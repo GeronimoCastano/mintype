@@ -1,0 +1,83 @@
+import mintype.options.{options, sections, selection, select, isNumeric, validNumeric}
+import mintype.state.{Trainer, rounded}
+import std.json.{Json}
+
+function number(x : Int) : Json = Json.JNumber(x.toDouble())
+
+public function encode(s : Trainer) : Json {
+    let mut fields : List[(String, Json)] = []
+    for (i in range(sections().length())) {
+        for (setting in options(i)) {
+            let chosen := if isNumeric(setting.key) then s.config.option(setting.key) else selection(s.config,setting.key)
+            fields = fields + [(setting.key, number(chosen))]
+        }
+    }
+    let mut numbers : List[(String, Json)] = []
+    for (i in range(sections().length())) {
+        for (setting in options(i)) {
+            if isNumeric(setting.key) {
+                let custom := s.config.customNumbers.get(setting.key) ?? -1
+                if custom >= 0 { numbers = numbers + [(setting.key,number(custom))] }
+            }
+        }
+    }
+    Json.JObject(fields + [("layoutId",Json.JString(s.config.layoutId)), ("numeric",Json.JObject(numbers))])
+}
+
+public function restore(mut s : Trainer, data : Json) : Bool {
+    match data {
+        JObject(fields) => {
+            let mut values : Map[String,Int] = Map()
+            let mut numericValues : Map[String,Int] = Map()
+            let mut layoutId := s.config.layoutId
+            let mut hasLayoutId := false
+            for ((key, value) in fields) {
+                if key == "layoutId" {
+                    match value {
+                        JString(id) => { layoutId = id; hasLayoutId = true },
+                        _ => { return false },
+                    }
+                } else if key == "numeric" {
+                    match value {
+                        JObject(entries) => {
+                            for ((name, item) in entries) {
+                                if !isNumeric(name) { return false }
+                                match item {
+                                    JNumber(n) => {
+                                        if n < 0.0 || n > 100000.0 || n.floor() != n { return false }
+                                        let chosen := rounded(n)
+                                        if !validNumeric(name,chosen) { return false }
+                                        numericValues = numericValues.put(name,chosen)
+                                    },
+                                    _ => { return false },
+                                }
+                            }
+                        },
+                        _ => { return false },
+                    }
+                } else {
+                    match value {
+                        JNumber(n) => {
+                            if n < 0.0 || n > 100.0 || n.floor() != n { return false }
+                            values = values.put(key,rounded(n))
+                        },
+                        _ => { return false },
+                    }
+                }
+            }
+            for (page in range(sections().length())) {
+                for (field in options(page)) {
+                    let v := values.get(field.key) ?? -1
+                    if v < 0 || v >= field.values.length() { return false }
+                }
+            }
+            for (page in range(sections().length())) {
+                for (field in options(page)) { select(s.config,field.key,values.get(field.key) ?? 0) }
+            }
+            s.config.customNumbers = numericValues
+            if hasLayoutId { s.config.layoutId = layoutId }
+            return true
+        },
+        _ => { return false },
+    }
+}

@@ -1,0 +1,265 @@
+import kui.app.{Ui, ALIGN, JUSTIFY, ABSOLUTE, RELATIVE}
+import kui.ui.{Node, box, row, svg}
+import mintype.chrome.{label, action}
+import mintype.state.{Trainer, Screen, rounded, Entry}
+import mintype.config.{Config}
+import mintype.theme.{Palette}
+import mintype.surface.{wordsArea}
+import mintype.typing.{smoothBurst}
+
+function stat(p : Palette, name : String, value : String, size : double = 27.0) : Node =
+    box(gap = 4.0, children = [label(name, p.sub, if size > 40.0 then 23.0 else 14.0), label(value, p.main, size)])
+
+function path(data : String, color : Int, stroke : double) : Node {
+    let markup := f"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 760 200\"><path d=\"{data}\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"{stroke}\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/></svg>"
+    svg(markup, position = ABSOLUTE, width = 760.0, height = 200.0, color = color)
+}
+
+function point(i : Int, count : Int) : double =
+    if count == 1 then 380.0 else 5.0 + 750.0 * i.toDouble() / (count - 1).toDouble()
+
+function curve(values : List[double], low : double, span : double, color : Int, stroke : double) : Node {
+    let mut line := ""
+    for (i in range(values.length())) {
+        let x := point(i, values.length())
+        let y := 196.0 - (values[i] - low) * 192.0 / span
+        let cmd := if i == 0 then "M" else "L"
+        line += f"{cmd}{x:.1f} {y:.1f}"
+    }
+    if values.length() == 1 { line += "h2" }
+    path(line, color, stroke)
+}
+
+function graph(s : Trainer) : Node {
+    let p := s.colors()
+    let r := s.summaries[0]
+    let c := s.config
+    let count := r.wpmSeries.length()
+    let burst := if c.enabled("smoothed") then smoothBurst(r.burstSeries) else r.burstSeries
+    let mut low := if c.enabled("zoom") then r.wpm else 0.0
+    let mut high := 0.0
+    let mut shown := r.wpmSeries
+    if s.plotRaw { shown = shown + r.rawSeries }
+    if s.plotBurst { shown = shown + burst }
+    for (v in shown) {
+        if v < low { low = v }
+        if v > high { high = v }
+    }
+    low = (low / 10.0).floor() * 10.0
+    high = ((high / 10.0).floor() + 1.0) * 10.0
+    let span := high - low
+    let mut errorMax := 4
+    for (v in r.errorSeries) { if v > errorMax { errorMax = v } }
+    let mut layers : List[Node] = []
+    let mut labels : List[Node] = []
+    for (i in range(5)) {
+        let y := i.toDouble() * 48.0 + 4.0
+        layers = layers + [path(f"M0 {y}H760", p.panel, 2.0)]
+        let value := c.speed(high - i.toDouble() * span / 4.0)
+        labels = labels + [label(if value > 0.0 && value < 10.0 then f"{value:.1f}" else f"{value:.0f}", p.sub, 11.0)]
+    }
+    if s.plotBurst { layers = layers + [curve(burst, low, span, p.sub, 1.7)] }
+    if s.plotRaw { layers = layers + [curve(r.rawSeries, low, span, p.ink, 1.4)] }
+    layers = layers + [curve(r.wpmSeries, low, span, p.main, 2.6)]
+    let mut ticks : List[Node] = []
+    let mut crosses := ""
+    let step := (count + 9) / 10
+    for (i in range(count)) {
+        let x := point(i, count)
+        if i % step == 0 {
+            ticks = ticks + [box(position = ABSOLUTE, left = x - 4.0, children = [label(f"{i + 1}", p.sub, 11.0)])]
+        }
+        if s.plotErrors && r.errorSeries[i] > 0 {
+            let h := 196 - r.errorSeries[i] * 192 / errorMax
+            crosses += f"M{x - 3.0:.1f} {h - 3}l6 6m-6 0l6 -6"
+        }
+    }
+    if crosses != "" { layers = layers + [path(crosses, p.wrong, 1.8)] }
+    let i := s.hover
+    if i >= 0 && i < count {
+        let x := point(i, count)
+        let mut rows := [label(f"{i + 1}s", p.sub), label(f"{c.unit()}  {c.speed(r.wpmSeries[i]):.2f}", p.main)]
+        if s.plotRaw { rows = rows + [label(f"raw  {c.speed(r.rawSeries[i]):.2f}", p.ink)] }
+        if s.plotBurst { rows = rows + [label(f"burst  {c.speed(burst[i]):.2f}", p.ink)] }
+        if s.plotErrors { rows = rows + [label(f"errors  {r.errorSeries[i]}", p.wrong)] }
+        layers = layers + [
+            box(position = ABSOLUTE, left = x, width = 1.0, height = 200.0, fillColor = p.sub),
+            box(key = "tooltip", position = ABSOLUTE, left = if x > 570.0 then x - 182.0 else x + 12.0,
+                top = 20.0, width = 170.0, padding = 12.0, gap = 4.0, radius = 7.0,
+                fillColor = p.panel, borderWidth = 1.0, borderColor = p.sub, children = rows),
+        ]
+    }
+    row(key = "chart", gap = 12.0, children = [
+        box(height = 206.0, align = ALIGN.end, justify = JUSTIFY.spaceBetween, children = labels),
+        box(gap = 6.0, children = [
+            box(key = "plot", position = RELATIVE, width = 760.0, height = 200.0, children = layers),
+            box(position = RELATIVE, width = 760.0, height = 16.0, children = ticks),
+        ]),
+    ])
+}
+
+public function results(s : Trainer, mut ui : Ui[Trainer]) : Node or Error {
+    let p := s.colors()
+    let r := s.summaries[0]
+    let e := s.latest[0]
+    let c := s.config
+    let raw := ui.on(t => { t.plotRaw = !t.plotRaw })?
+    let burst := ui.on(t => { t.plotBurst = !t.plotBurst })?
+    let errors := ui.on(t => { t.plotErrors = !t.plotErrors })?
+    let next := ui.on(t => { t.restart() })?
+    if c.enabled("check") {
+        return box(key = "results",align = ALIGN.center,gap = 20.0,children = [
+            label(if s.test.failure == "" then "✓" else "×",p.main,60.0),action(p,"next","next test",next,true)])
+    }
+    let again := ui.on(t => { t.repeat() })?
+    let review := ui.on(t => { t.review = !t.review })?
+    let history := ui.on(t => { t.open(Screen.History) })?
+    let mut buttons := [action(p, "next", "next test  ›", next, true), action(p, "repeat", "repeat", again)]
+    if !s.mistakes().isEmpty() {
+        let practice := ui.on(t => { t.passage = t.mistakes(); t.source = ""; t.practice = true; t.reset() })?
+        buttons = buttons + [action(p, "practice", "practice mistakes", practice)]
+    }
+    buttons = buttons + [action(p, "review", if s.review then "show graph" else "review words", review),
+                         action(p, "history", "history", history)]
+    let chart := row(width = 1000.0, justify = JUSTIFY.spaceBetween, children = [
+        box(gap = 12.0, children = [
+            stat(p, c.unit(), c.display(c.speed(r.wpm)), if c.enabled("decimals") || c.option("unit") == 4 then 34.0 else 54.0), stat(p, "acc", c.display(r.accuracy) + "%", if c.enabled("decimals") then 34.0 else 54.0),
+        ]),
+        graph(s),
+    ])
+    let reviewArea := box(height = 226.0, justify = JUSTIFY.center, gap = 12.0, children = [
+        label("word history   /   errors underlined", p.sub), wordsArea(s, ui),
+    ])
+    let mut decoration : List[Node] = []
+    if c.enabled("joke") && r.wpm == 0.0 { decoration = [label("Your keyboard enjoyed the break.",p.main)] }
+    if s.personalBest && c.enabled("confetti") {
+        let elapsed := s.animationTime(ui.now - s.test.startedAt() - r.seconds * 1000.0)
+        let mut bits : List[Node] = []
+        for (i in range(if elapsed < 2400.0 then 50 else 0)) {
+            bits = bits + [box(position = ABSOLUTE,left = ((i*193)%990).toDouble(),
+                top = ((i*67)%36).toDouble() + elapsed * 0.08,width = 4.0,height = 7.0,
+                rotate = i.toDouble(),fillColor = [p.main,p.wrong,p.ink][i%3])]
+        }
+        decoration = [box(key = "confetti",width = 1000.0,height = 44.0,align = ALIGN.center,
+            children = bits + [label("personal best",p.main)])]
+    }
+    box(key = "results", width = 1000.0, align = ALIGN.center, gap = 32.0, children = decoration + [
+        if s.review then reviewArea else chart,
+        row(width = 1000.0, justify = JUSTIFY.spaceBetween, children = [
+            box(gap = 3.0, children = [label("test type", p.sub), label(e.kind, p.main), label(e.info, p.main)]),
+            stat(p, "raw", c.display(c.speed(r.raw))), stat(p, "characters", e.chars),
+            stat(p, "consistency", c.display(r.consistency) + "%"), stat(p, "time", f"{r.seconds:.1f}s"),
+        ]),
+        row(gap = 10.0, children = buttons),
+        row(align = ALIGN.center, gap = 12.0, children = [label("━ " + c.unit(), p.main),
+            action(p, "plot-raw", if s.plotRaw then "━ raw" else "raw off", raw),
+            action(p, "plot-burst", if s.plotBurst then "━ burst" else "burst off", burst),
+            action(p, "plot-errors", if s.plotErrors then "× errors" else "errors off", errors),
+            label(s.source, p.sub)]),
+    ])
+}
+
+function personalBests(c : Config, p : Palette, entries : List[Entry], mode : String, lengths : List[Int]) : Node {
+    let mut parts : List[Node] = []
+    for (n in lengths) {
+        let mut high := -1.0
+        let mut accuracy := 0.0
+        for (e in entries) {
+            if e.kind == f"{mode} {n}" && e.speed > high { high = e.speed; accuracy = e.accuracy }
+        }
+        let unit := if mode == "time" then "seconds" else "words"
+        parts = parts + [box(width = 112.0, gap = 3.0, align = ALIGN.center, children = [
+            label(f"{n} {unit}", p.sub, 11.0),
+            label(if high < 0.0 then "–" else c.display(c.speed(high)), p.ink, 25.0),
+            label(if high < 0.0 then " " else f"{rounded(accuracy)}%", p.sub, 11.0),
+        ])]
+    }
+    row(fillColor = p.panel, radius = 8.0, width = 492.0, padding = 13.0,
+        justify = JUSTIFY.spaceBetween, children = parts)
+}
+
+// The newest result is at the right. Show individual speeds and the trailing five-test mean.
+function trend(p : Palette, entries : List[Entry], best : double) : Node {
+    let count := if entries.length() > 60 then 60 else entries.length()
+    let mut parts : List[Node] = []
+    for (i in range(4)) {
+        parts = parts + [box(position = ABSOLUTE, top = 30.0 * i.toDouble(), width = 1000.0, height = 1.0, fillColor = p.panel)]
+    }
+    let mut line := ""
+    for (i in range(count)) {
+        let j := count - i - 1
+        let x := if count == 1 then 500.0 else 4.0 + 992.0 * i.toDouble() / (count - 1).toDouble()
+        let y := 90.0 - 86.0 * entries[j].speed / (best + 1.0)
+        let mut sum := 0.0
+        let mut k := j
+        while k < j + 5 && k < entries.length() { sum += entries[k].speed; k += 1 }
+        let avg := 90.0 - 86.0 * sum / (k - j).toDouble() / (best + 1.0)
+        let cmd := if i == 0 then "M" else "L"
+        line += f"{cmd}{x:.1f} {avg:.1f}"
+        parts = parts + [box(position = ABSOLUTE, left = x - 3.0, top = y - 3.0,
+                             width = 6.0, height = 6.0, radius = 3.0, fillColor = p.main)]
+    }
+    if count > 1 {
+        let markup := f"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1000 100\"><path d=\"{line}\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"/></svg>"
+        parts = parts + [svg(markup, position = ABSOLUTE, width = 1000.0, height = 100.0, color = p.sub)]
+    }
+    box(key = "trend", position = RELATIVE, width = 1000.0, height = 100.0, children = parts)
+}
+
+function cells(p : Palette, values : List[String], heading : Bool, shade : Bool) : Node {
+    let widths := [88.0, 88.0, 100.0, 142.0, 154.0, 130.0, 190.0, 70.0]
+    let mut parts : List[Node] = []
+    for (i in range(values.length())) {
+        let color := if heading then p.sub else if i == 0 then p.main else p.ink
+        parts = parts + [box(width = widths[i], children = [label(values[i], color, 13.0)])]
+    }
+    row(width = 1000.0, height = 40.0, radius = 6.0, paddingLeft = 16.0, align = ALIGN.center,
+        fillColor = if shade then p.panel else p.bg, children = parts)
+}
+
+public function history(s : Trainer, mut ui : Ui[Trainer]) : Node or Error {
+    let p := s.colors()
+    let c := s.config
+    let n := s.history.length()
+    let go := ui.on(t => { t.restart() })?
+    if n == 0 {
+        return box(key = "history-empty", align = ALIGN.center, gap = 22.0, children = [
+            label("history", p.main, 30.0), label("Finish a test to see your progress here.", p.ink, 17.0),
+            action(p, "start-test", "start a test", go, true),
+        ])
+    }
+    let mut best := 0.0
+    let mut speed := 0.0
+    let mut acc := 0.0
+    let mut duration := 0.0
+    for (e in s.history) {
+        if e.speed > best { best = e.speed }
+        speed += e.speed
+        acc += e.accuracy
+        duration += e.seconds
+    }
+    let mut rows := [cells(p, [c.unit(), "raw", "accuracy", "consistency", "characters", "mode", "info", "time"], true, false)]
+    let start := s.page * 5
+    for (i in range(start, start + 5)) {
+        if i >= n { break }
+        let e := s.history[i]
+        rows = rows + [cells(p, [c.display(c.speed(e.speed)), c.display(c.speed(e.raw)), f"{rounded(e.accuracy)}%",
+            f"{rounded(e.consistency)}%", e.chars, e.kind, e.info, f"{rounded(e.seconds)}s"], false, i % 2 == 0)]
+    }
+    let mut controls := [action(p, "start-test", "new test", go, true)]
+    if start > 0 { controls = controls + [action(p, "newer", "newer", ui.on(t => { t.page -= 1 })?)] }
+    if start + 5 < n { controls = controls + [action(p, "older", "older", ui.on(t => { t.page += 1 })?)] }
+    box(key = "history-page", gap = 16.0, children = [
+        row(gap = 16.0, children = [
+            personalBests(c,p, s.history, "time", [15,30,60,120]),
+            personalBests(c,p, s.history, "words", [10,25,50,100]),
+        ]),
+        row(width = 1000.0, justify = JUSTIFY.spaceBetween, children = [
+            stat(p, "tests completed", f"{n}"), stat(p, "time typing", f"{rounded(duration)}s"),
+            stat(p, "highest " + c.unit(), c.display(c.speed(best))), stat(p, "average " + c.unit(), c.display(c.speed(speed / n.toDouble()))),
+            stat(p, "average accuracy", f"{rounded(acc / n.toDouble())}%"),
+        ]),
+        trend(p, s.history, best),
+        box(children = rows), row(gap = 10.0, children = controls),
+    ])
+}

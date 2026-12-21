@@ -1,0 +1,80 @@
+// The deep palette and the type scale, in 0xRRGGBBAA.
+
+/// The window background.
+public const BG : Int = 0x1C1F26FF
+/// Untyped letters, idle controls and secondary labels.
+public const SUB : Int = 0x5B616EFF
+/// The mode bar and other raised surfaces.
+public const SUBALT : Int = 0x14171DFF
+/// Typed letters and primary text.
+public const TEXT : Int = 0xD1D0C5FF
+/// The accent: logo, active modes, live stats.
+public const MAIN : Int = 0x8CD5CAFF
+/// The caret.
+public const CARET : Int = 0x8CD5CAFF
+/// A wrong letter.
+public const ERROR : Int = 0xCA4754FF
+/// A letter typed past the end of a word.
+public const ERROR_EXTRA : Int = 0x7E2A33FF
+
+/// The custom font slot that holds Roboto Mono.
+public const MONO_SLOT : Int = 17
+/// The font family of the words and the stats: Roboto Mono, loaded at startup.
+public const MONO : Int = 117
+public const SPACE_MONO_SLOT : Int = 18
+public const IBMPLEX_MONO_SLOT : Int = 19
+public const FIRA_CODE_SLOT : Int = 20
+public const ANONYMOUS_PRO_SLOT : Int = 21
+public const SPACE_MONO : Int = 118
+public const IBMPLEX_MONO : Int = 119
+public const FIRA_CODE : Int = 120
+public const ANONYMOUS_PRO : Int = 121
+/// The font family of the wordmark: Lexend Deca, bundled with Kestrel UI.
+public const LOGO : Int = 7
+
+/// The width of the centred column, in points.
+public const CONTENT_WIDTH : double = 1000.0
+/// The size of the test words, in points.
+public const WORD_SIZE : double = 28.0
+/// The distance between two lines of words, in points.
+public const LINE_PITCH : double = 42.0
+
+public record Palette(bg : Int, panel : Int, sub : Int, ink : Int, main : Int, wrong : Int, extra : Int)
+
+public function schemeCount() : Int = 5
+
+public function schemeNames() : List[String] =
+    ["deep mint","solarized","gruvbox","nord","high contrast"]
+
+public function schemeName(index : Int) : String = match index {
+    1 => "solarized",
+    2 => "gruvbox",
+    3 => "nord",
+    4 => "high contrast",
+    _ => "deep mint",
+}
+
+public function fontFamilyNames() : List[String] =
+    ["Roboto Mono","JetBrains Mono","Space Mono","IBM Plex Mono","Fira Code","Anonymous Pro"]
+
+public function familyFor(choice : Int) : Int = match choice {
+    1 => 1,
+    2 => SPACE_MONO,
+    3 => IBMPLEX_MONO,
+    4 => FIRA_CODE,
+    5 => ANONYMOUS_PRO,
+    _ => MONO,
+}
+
+public function palette(light : Bool, scheme : Int = 0) : Palette = match scheme {
+    1 => if light then Palette(0xFDF6E3FF,0xEEE8D5FF,0x657B83FF,0x073642FF,0x00629BFF,0xDC322FFF,0xC45A5AFF)
+         else Palette(0x002B36FF,0x073642FF,0x586E75FF,0x93A1A1FF,0x2AA198FF,0xDC322FFF,0x7A2D2BFF),
+    2 => if light then Palette(0xFBF1C7FF,0xEBDBB2FF,0x7C6F64FF,0x3C3836FF,0xAF3A03FF,0xCC241DFF,0x9D0006FF)
+         else Palette(0x282828FF,0x3C3836FF,0x928374FF,0xEBDBB2FF,0xFABD2FFF,0xFB4934FF,0x9D0006FF),
+    3 => if light then Palette(0xECEFF4FF,0xE5E9F0FF,0x6F7C93FF,0x2E3440FF,0x3B6C8EFF,0xBF616AFF,0x8C444DFF)
+         else Palette(0x2E3440FF,0x3B4252FF,0x616E88FF,0xD8DEE9FF,0x88C0D0FF,0xBF616AFF,0x7A3D46FF),
+    4 => if light then Palette(0xFFFFFFFF,0xECECECFF,0x555555FF,0x000000FF,0x005FCCFF,0xB00020FF,0x8C001AFF)
+         else Palette(0x000000FF,0x161616FF,0xB3B3B3FF,0xFFFFFFFF,0xFFD400FF,0xFF5A5FFF,0x9E1F24FF),
+    _ => if light then Palette(0xF5F5EFFF, 0xE5E8E2FF, 0x707B7BFF, 0x253339FF, 0x00766BFF, 0xC1304AFF, 0xA45262FF)
+         else Palette(BG, SUBALT, SUB, TEXT, MAIN, ERROR, ERROR_EXTRA),
+}

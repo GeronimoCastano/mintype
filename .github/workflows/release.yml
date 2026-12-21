@@ -1,0 +1,171 @@
+name: release
+
+# A tag builds every download and publishes them. Run it by hand to build without publishing.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  KESTREL_REF: v0.9.0
+  KESTREL_UI_REF: 977ad14d6214102a8597d6bd77b3d1762a3e6747
+  VCPKG_REF: ba33ef1a2fb3c6519e819cd767bb8fd1677f1323
+  SDL_VERSION: 3.4.20
+  APPIMAGE_RUNTIME_TAG: "20251108"
+  KESTREL: ${{ github.workspace }}/kestrel/target/release/kestrel
+  KESTREL_UI: ${{ github.workspace }}/kestrel-ui
+
+jobs:
+  desktop:
+    name: ${{ matrix.target }}
+    runs-on: macos-15
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: macos
+            tools: ninja
+            triplets: kui-arm64-osx kui-x64-osx
+          - target: windows
+            tools: ninja mingw-w64 makensis
+            triplets: x64-mingw-static
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: mintype
+      - uses: actions/checkout@v4
+        with:
+          repository: GeronimoCastano/kestrel
+          ref: ${{ env.KESTREL_REF }}
+          path: kestrel
+      - uses: actions/checkout@v4
+        with:
+          repository: GeronimoCastano/kestrel-ui
+          ref: ${{ env.KESTREL_UI_REF }}
+          path: kestrel-ui
+      - name: Build Kestrel
+        run: cargo build --release --manifest-path kestrel/Cargo.toml
+      - name: Install build tools
+        run: brew install ${{ matrix.tools }}
+      - name: Restore libraries
+        id: libraries
+        uses: actions/cache@v4
+        with:
+          path: vcpkg
+          key: vcpkg-${{ matrix.target }}-${{ env.VCPKG_REF }}
+      - name: Build libraries
+        if: steps.libraries.outputs.cache-hit != 'true'
+        run: |
+          git init -q vcpkg
+          git -C vcpkg fetch -q --depth 1 https://github.com/microsoft/vcpkg.git "$VCPKG_REF"
+          git -C vcpkg checkout -q FETCH_HEAD
+          vcpkg/bootstrap-vcpkg.sh -disableMetrics
+          for triplet in ${{ matrix.triplets }}; do
+            vcpkg/vcpkg install --clean-after-build --overlay-triplets=kestrel-ui/tools/package/triplets \
+              {sdl3,freetype,harfbuzz,fribidi,libunibreak,sqlite3}:"$triplet"
+          done
+      - name: Package
+        run: mintype/tools/package.sh ${{ matrix.target }}
+      - name: Start the packaged app
+        if: matrix.target == 'macos'
+        run: |
+          hdiutil attach -quiet -mountpoint /tmp/mintype mintype/build/dist/mintype-macos.dmg
+          codesign --verify --deep --strict /tmp/mintype/Mintype.app
+          KUI_HEADLESS=1 KUI_FRAMES=5 KUI_SNAPSHOT=/tmp/shot.png /tmp/mintype/Mintype.app/Contents/MacOS/mintype
+          test -s /tmp/shot.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: mintype/build/dist/*
+          if-no-files-found: error
+
+  linux:
+    name: linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: mintype
+      - uses: actions/checkout@v4
+        with:
+          repository: GeronimoCastano/kestrel
+          ref: ${{ env.KESTREL_REF }}
+          path: kestrel
+      - uses: actions/checkout@v4
+        with:
+          repository: GeronimoCastano/kestrel-ui
+          ref: ${{ env.KESTREL_UI_REF }}
+          path: kestrel-ui
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config squashfs-tools xvfb \
+            libfreetype-dev libharfbuzz-dev libfribidi-dev libunibreak-dev libsqlite3-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev \
+            libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl1-mesa-dev libgles2-mesa-dev \
+            libvulkan-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libdbus-1-dev libibus-1.0-dev libudev-dev
+      - name: Build Kestrel
+        run: cargo build --release --manifest-path kestrel/Cargo.toml
+      - name: Build SDL
+        run: |
+          curl -L --fail --silent --show-error "https://github.com/libsdl-org/SDL/releases/download/release-$SDL_VERSION/SDL3-$SDL_VERSION.tar.gz" | tar -xz
+          cmake -S "SDL3-$SDL_VERSION" -B sdl-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$PWD/sdl" -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TESTS=OFF
+          cmake --build sdl-build
+          cmake --install sdl-build
+      - name: Package
+        env:
+          SDL_PREFIX: ${{ github.workspace }}/sdl
+          APPIMAGE_RUNTIME: ${{ github.workspace }}/runtime
+        run: |
+          curl -L --fail --silent --show-error -o runtime "https://github.com/AppImage/type2-runtime/releases/download/$APPIMAGE_RUNTIME_TAG/runtime-${{ matrix.arch }}"
+          sha256sum --check <<< "${{ matrix.arch == 'x86_64' && '2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d' || '00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444' }}  runtime"
+          mintype/tools/package.sh linux
+      - name: Install and start the packages
+        run: |
+          cd mintype/build/dist
+          export KUI_HEADLESS=1 KUI_FRAMES=5
+          sudo apt-get install -y "./mintype-linux-${{ matrix.arch }}.deb"
+          KUI_SNAPSHOT=/tmp/deb.png xvfb-run -a mintype
+          KUI_SNAPSHOT=/tmp/appimage.png xvfb-run -a "./mintype-linux-${{ matrix.arch }}.AppImage" --appimage-extract-and-run
+          test -s /tmp/deb.png && test -s /tmp/appimage.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: mintype/build/dist/*
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [desktop, linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" --title "Mintype ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/$GITHUB_REF_NAME.md" dist/*

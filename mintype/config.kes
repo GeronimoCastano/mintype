@@ -1,0 +1,83 @@
+// The test the mode bar describes.
+
+import mintype.languages as languageData
+
+/// The kind of test.
+public enum Mode {
+    Time
+    Words
+    Quote
+    Zen
+    Custom
+}
+
+/// The name the mode bar shows for a mode.
+public function modeName(mode : Mode) : String = match mode {
+    Time => "time",
+    Words => "words",
+    Quote => "quote",
+    Zen => "zen",
+    Custom => "custom",
+}
+
+/// The modes in mode bar order.
+public function modes() : List[Mode] = [Mode.Time, Mode.Words, Mode.Quote, Mode.Zen, Mode.Custom]
+
+/// The test lengths the mode bar offers for a mode: seconds for time, words for words.
+public function lengths(mode : Mode) : List[Int] = match mode {
+    Time => [15, 30, 60, 120],
+    Words => [10, 25, 50, 100],
+    _ => [],
+}
+
+/// An installed keyboard layout in picker order. Empty id follows the system.
+public record LayoutChoice(id : String, name : String)
+
+/// What the next test will be.
+public class Config {
+    public var mode : Mode = Mode.Time
+    public var seconds : Int = 30
+    public var words : Int = 25
+    public var punctuation : Bool = false
+    public var numbers : Bool = false
+    public var language : Int = 0
+    public var layoutId : String = ""
+    public var caret : Int = 0
+    public var light : Bool = false
+    public var smooth : Bool = true
+    public var live : Bool = true
+    public var quick : Int = 0
+    public var quoteSize : Int = 0
+    public var custom : String = ""
+    public var options : Map[String,Int] = Map()
+    public var customNumbers : Map[String,Int] = Map()
+
+    public function option(key : String) : Int = this.options.get(key) ?? 0
+    public function enabled(key : String) : Bool = this.option(key) != 0
+    public mut function choose(key : String, value : Int) : void {
+        this.options = this.options.put(key, value)
+    }
+    public function unit() : String = ["wpm","cpm","wps","cps","wph"][this.option("unit")]
+    public function speed(n : double) : double = n * [1.0,5.0,1.0/60.0,1.0/12.0,60.0][this.option("unit")]
+    public function display(n : double) : String {
+        if this.enabled("decimals") then f"{n:.2f}" else f"{n:.0f}"
+    }
+
+    public function languageName() : String = languageData.languageName(this.language)
+
+    /// The length chosen for the current mode, or 0 when the mode has none.
+    public function length() : Int = match this.mode {
+        Time => this.seconds,
+        Words => this.words,
+        _ => 0,
+    }
+
+    /// Chooses a length for the current mode.
+    public mut function setLength(n : Int) : void {
+        match this.mode {
+            Time => { this.seconds = n },
+            Words => { this.words = n },
+            _ => {},
+        }
+    }
+}

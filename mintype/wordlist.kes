@@ -1,0 +1,20 @@
+import std.fs
+import std.str
+
+/// Split a plain-text word list into non-empty tokens, skipping # comment lines.
+public function parseWords(text : String) : List[String] {
+    let mut words : List[String] = []
+    for (line in text.split("\n")) {
+        let cleanLine := line.split("\r").join("")
+        if str.trim(cleanLine).startsWith("#") { continue }
+        for (word in cleanLine.split("\t").join(" ").split(" ")) {
+            if word != "" { words = words + [word] }
+        }
+    }
+    words
+}
+
+/// Read a local plain-text word list. Comments start with #.
+public function readWords(path : String) : List[String] or Error with Effects {
+    parseWords(fs.readFile(path)?)
+}
