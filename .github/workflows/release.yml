@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 env:
-  KESTREL_REF: v0.9.0
-  KESTREL_UI_REF: 977ad14d6214102a8597d6bd77b3d1762a3e6747
+  KESTREL_REF: v0.11.0
+  KESTREL_UI_REF: 215e6fec1f815444076577eb1e255fb8165a7352
   VCPKG_REF: ba33ef1a2fb3c6519e819cd767bb8fd1677f1323
   SDL_VERSION: 3.4.20
   APPIMAGE_RUNTIME_TAG: "20251108"
@@ -116,7 +116,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang cmake ninja-build pkg-config squashfs-tools xvfb \
-            libfreetype-dev libharfbuzz-dev libfribidi-dev libunibreak-dev libsqlite3-dev \
+            libfreetype-dev libharfbuzz-dev libfribidi-dev libunibreak-dev libsqlite3-dev libcurl4-openssl-dev \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev \
             libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl1-mesa-dev libgles2-mesa-dev \
             libvulkan-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libdbus-1-dev libibus-1.0-dev libudev-dev
@@ -163,6 +163,19 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - uses: actions/checkout@v4
+        with:
+          repository: GeronimoCastano/kestrel-ui
+          ref: ${{ env.KESTREL_UI_REF }}
+          path: kestrel-ui
+      # Installed copies accept only a release that carries this signature.
+      - name: Sign the update list
+        env:
+          KUI_UPDATE_KEY: ${{ secrets.KUI_UPDATE_KEY }}
+        run: |
+          sed '/^|/,$d' "docs/releases/$GITHUB_REF_NAME.md" > notes.txt
+          python3 kestrel-ui/tools/package/release.py sign dist --notes notes.txt \
+            --page "https://github.com/$GITHUB_REPOSITORY/releases/latest"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

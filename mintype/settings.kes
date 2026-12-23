@@ -1,5 +1,6 @@
 import kui.app.{Ui, ALIGN, JUSTIFY, ABSOLUTE, RELATIVE}
 import kui.ui.{Node, box, row, text}
+import kui.updates.{UpdateStatus}
 import mintype.chrome.{action, label}
 import mintype.state.{Trainer, Screen, loadLayoutChoices}
 import mintype.config.{Mode, Config}
@@ -146,6 +147,18 @@ function choice(s : Trainer, mut ui : Ui[Trainer], key : String, name : String, 
     ])
 }
 
+// The update button and the daily check. A store or a phone updates its own copy, so both are absent there.
+function updateControls(p : Palette, ui : Ui[Trainer]) : List[Node] {
+    let updates := ui.updates
+    if updates.status == UpdateStatus.Unavailable { return [] }
+    let check := if updates.status == UpdateStatus.Ready
+        then action(p, "update", "relaunch to update", updates.install(), true)
+        else if updates.status == UpdateStatus.Checking then action(p, "update", "checking…", updates.check())
+        else if updates.status == UpdateStatus.Downloading then action(p, "update", "downloading…", updates.check())
+        else action(p, "update", "check for updates", updates.check())
+    [action(p, "update-daily", "check daily", updates.switchAutomatic(), updates.automatic), check]
+}
+
 public function settings(s : Trainer, mut ui : Ui[Trainer]) : Node or Error {
     let p := s.colors()
     let done := ui.on(t => { t.dropdown = ""; t.numericKey = ""; t.numericError = ""; t.screen = t.previous })?
@@ -263,7 +276,8 @@ public function settings(s : Trainer, mut ui : Ui[Trainer]) : Node or Error {
             width = 1000.0, height = 535.0, fillColor = 0x00000066, msg = closeDropdown)]
     let body := box(position = RELATIVE, gap = 14.0, children = shade + rows)
     let contents := [
-        row(width = 1000.0, justify = JUSTIFY.spaceBetween, children = [label("settings",p.main,28.0),action(p,"done","done",done)]),
+        row(width = 1000.0, justify = JUSTIFY.spaceBetween, children = [label("settings",p.main,28.0),
+            row(gap = 6.0, children = updateControls(p, ui) + [action(p,"done","done",done)])]),
         row(width = 1000.0, gap = 5.0, children = tabs),
         body,
     ]

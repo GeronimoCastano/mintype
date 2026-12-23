@@ -14,6 +14,7 @@ import mintype.storage.{load, persist, save}
 import mintype.layout.{compose}
 import mintype.languages.{languageCount, languageWords}
 import kui.events.{Kind}
+import kui.updates.{fromGitHub}
 import kui.keyboard.{Key, changed}
 import kui.session.{AppRef, fontLoad, customTextInput, eventIs, EventKind, eventText, frameTimeMs, every, textWidth, nodeFind, nodeX, nodeViewportY}
 import mintype.surface.{wordsArea, arrange, pitch, offset}
@@ -317,4 +318,6 @@ function view(s : Trainer, mut ui : Ui[Trainer]) : Node or Error {
 
 let mut trainer := Trainer(SAMPLE)
 run("mintype", 1280, 800, trainer, view, barColor = BG, textColor = TEXT, mode = WINDOW_RESIZABLE,
-    onStart = start, onEvent = input)?
+    onStart = start, onEvent = input, windowsMenu = false,
+    updates = fromGitHub("GeronimoCastano/mintype",
+        key = "f582b8b9ff4252d40b5d42fa8337b4b10b37f0fb6c6f67e9b08f72a207d01a10"))?

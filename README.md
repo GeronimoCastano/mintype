@@ -5,7 +5,7 @@
 # Mintype
 
 A native typing trainer for macOS, Windows and Linux.<br>
-No account, no browser, no network connection.
+No account and no browser. Typing works offline.
 
 [![Latest release](https://img.shields.io/github/v/release/GeronimoCastano/mintype?color=8cd5ca&labelColor=1c1f26)](https://github.com/GeronimoCastano/mintype/releases/latest)
 [![MIT license](https://img.shields.io/badge/license-MIT-8cd5ca?labelColor=1c1f26)](LICENSE)
@@ -31,6 +31,10 @@ No account, no browser, no network connection.
 | Windows, no installer | [mintype-windows-x64-portable.zip](https://github.com/GeronimoCastano/mintype/releases/latest/download/mintype-windows-x64-portable.zip) | Unzip and run `mintype.exe` |
 | **Debian, Ubuntu** | `.deb` for [x86_64](https://github.com/GeronimoCastano/mintype/releases/latest/download/mintype-linux-x86_64.deb) or [arm64](https://github.com/GeronimoCastano/mintype/releases/latest/download/mintype-linux-aarch64.deb) | Ubuntu 24.04, Debian 13 or later |
 | **Other Linux** | AppImage for [x86_64](https://github.com/GeronimoCastano/mintype/releases/latest/download/mintype-linux-x86_64.AppImage) or [arm64](https://github.com/GeronimoCastano/mintype/releases/latest/download/mintype-linux-aarch64.AppImage) | glibc 2.39 or later |
+
+From version 1.1.0, the installed app, the Mac app, the AppImage and the `.tar.gz` update themselves
+after you agree. Mintype asks GitHub for a new release once a day, which you can turn off in Settings. The
+portable zip and the `.deb` open the download page.
 
 The [release page](https://github.com/GeronimoCastano/mintype/releases/latest) also has `.tar.gz` archives and SHA-256 checksums.
 

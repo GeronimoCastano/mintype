@@ -33,7 +33,10 @@ esac
 dist="$here/build/dist"
 mkdir -p "$dist"
 case "$target" in
-    macos) cp "$ui/build/macos/dist/mintype-$version-macos.dmg" "$dist/mintype-macos.dmg" ;;
+    macos)
+        cp "$ui/build/macos/dist/mintype-$version-macos.dmg" "$dist/mintype-macos.dmg"
+        # The app updates itself from the zip.
+        cp "$ui/build/macos/dist/mintype-$version-macos.zip" "$dist/mintype-macos.zip" ;;
     windows)
         cp "$ui/build/windows/dist/mintype-windows-x64.zip" "$dist/mintype-windows-x64-portable.zip"
         cp "$ui/build/windows/dist/mintype-windows-x64-setup.exe" "$dist/" ;;

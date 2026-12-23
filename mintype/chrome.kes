@@ -131,7 +131,7 @@ public function footer(s : Trainer) : Node {
         label(if s.config.enabled("tips") then "" else help, p.sub, 12.0),
         row(width = CONTENT_WIDTH, justify = JUSTIFY.spaceBetween, children = [
             label(f"layout: {s.layout}     {s.config.languageName()}", p.sub, 12.0),
-            label(f"{themes}     v1.0.0", p.sub, 12.0),
+            label(f"{themes}     v1.1.0", p.sub, 12.0),
         ]),
     ])
 }
